@@ -1,0 +1,10 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {createServer} from 'node:http'
+import {mkdtempSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {Application} from '../src/host/application.ts'
+import {managementRoute} from '../src/host/routes.ts'
+import {capabilities} from '../src/host/capabilities.ts'
+test('component design images are served from same origin with safe SVG headers and a fixed catalog',async t=>{const root=mkdtempSync(join(tmpdir(),'component-image-')),app=new Application(root,{autoRebuild:false}),route=managementRoute(capabilities(),app),server=createServer((req,res)=>void route.handler(req,res));await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));t.after(()=>{server.closeAllConnections();server.close();app.close();rmSync(root,{recursive:true,force:true})});const origin='http://127.0.0.1:'+(server.address() as any).port;const image=await fetch(origin+'/kb-app/component-image?id=button');assert.equal(image.status,200);assert.match(image.headers.get('content-type')!,/image\/svg\+xml/);assert.match(image.headers.get('content-security-policy')!,/sandbox/);assert.match(await image.text(),/按钮组件设计图/);assert.equal((await fetch(origin+'/kb-app/component-image?id=..%2f..%2fAGENTS.md')).status,404)})

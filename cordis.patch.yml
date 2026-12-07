@@ -1,0 +1,6 @@
+# Prefer an explicit absolute dataRoot for the selected workspace.
+# Without it, only the trusted workingDirectory default is used; process.cwd() is never guessed.
+- insert:
+    - id: knowledge-studio
+      name: dsh-knowledge-studio
+      config: {}

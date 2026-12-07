@@ -1,0 +1,22 @@
+node_modules/
+lib/
+coverage/
+kb/*.db*
+kb/.locks/
+
+# 评审证据与导出（可复跑再生，约 229M）
+reviews/*/
+# 工具链缓存与本机临时产物
+.tmp-swift-cache/
+.studio-knowledge-examples/
+.studio-dsh-native/
+.serena/
+*.swiftmodule
+relative-result.txt
+# 运行期 kb 工程数据
+projects/
+# 运行期工作区数据（含 SQLite，不入库）
+.studio-workspace/
+.studio-douyin-knowledge/
+*.db-wal
+*.db-shm

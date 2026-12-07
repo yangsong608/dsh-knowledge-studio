@@ -1,0 +1,57 @@
+{
+  "name": "dsh-knowledge-studio",
+  "version": "0.1.0-dev.2",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json",
+    "./client": "./lib/client.js"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "docs"
+  ],
+  "scripts": {
+    "test": "node --test --test-concurrency=1 --test-timeout=120000 tests/*.test.ts tests/*.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/clean.mjs && tsdown",
+    "verify:package": "node scripts/verify-package.mjs",
+    "check": "pnpm test && pnpm typecheck && pnpm build && pnpm verify:package && pnpm verify:packed",
+    "probe": "node scripts/probe-host.ts",
+    "test:native": "node scripts/probe-native.mjs",
+    "evaluate": "node scripts/evaluate.ts",
+    "test:ui": "node --test tests/ui.test.ts",
+    "verify:packed": "node scripts/verify-packed.mjs",
+    "start": "node scripts/serve.ts"
+  },
+  "dependencies": {
+    "playwright": "1.65.1",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.5",
+    "@types/react": "18.3.31",
+    "react": "18.3.1",
+    "tsdown": "0.22.14",
+    "typescript": "6.0.3"
+  },
+  "peerDependencies": {
+    "react": "^18.3.1 || ^19.0.0"
+  },
+  "packageManager": "pnpm@11.7.0"
+}
