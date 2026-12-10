@@ -20,3 +20,6 @@ projects/
 .studio-douyin-knowledge/
 *.db-wal
 *.db-shm
+
+# 本地评审证据（含内部项目名与本机路径，不入库）
+reviews/
