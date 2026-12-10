@@ -8,6 +8,7 @@ import { COMPONENT_SWAPS } from '../design-systems.ts'
 import { Preview } from '../preview.ts'
 import { safeId } from '../paths.ts'
 import { assembleGenerationContext, type AppliedAssetsTrace, type AssembledReference } from './context-assembler.ts'
+import { JobTracker } from './job-tracker.ts'
 
 export type GenerationKind = 'prd' | 'ui-design' | 'prototype'
 export type CreationMode = 'lite' | 'standard'
@@ -63,6 +64,14 @@ export interface ClarifyQuestion {
   allowCustom: true
 }
 
+export interface PrdAuditResult {
+  score: number
+  summary: string
+  paradigmName: string
+  auditedAt?: string
+  gaps: Array<{ dimension: string; severity: 'high' | 'medium' | 'low'; issue: string; suggestion: string }>
+}
+
 export interface GenerationRevision {
   revision: number
   createdAt: string
@@ -72,9 +81,12 @@ export interface GenerationRevision {
   referencesUsed: AssembledReference[]
   designSystemId: string | null
   appliedAssets?: AppliedAssetsTrace
+  audit?: PrdAuditResult
   screenshots?: ScreenshotItem[]
   variants?: UiDesignVariant[]
+  failedVariants?: Array<{ designSystemId: string; designSystemName: string; error: string }>
   pageDrafts?: Record<string, PageDraft>
+  failedPages?: Array<{ pageId: string; name: string; error: string }>
   reactCode?: string
 }
 
@@ -243,6 +255,7 @@ export function replaceDataSection(html: string, sectionId: string, replacementH
 
 export class StudioGeneratorV2 {
   private readonly app: Application
+  readonly jobs = new JobTracker()
 
   constructor(app: Application) {
     this.app = app
@@ -292,9 +305,9 @@ export class StudioGeneratorV2 {
     return dir
   }
 
-  /** Auto-create and activate a project on first artifact generation if none is selected. */
-  private ensureProject(existingProject: string | undefined, title: string, platform: TargetPlatform): { projectId: string; autoCreatedProjectId?: string } {
-    if (existingProject) return { projectId: existingProject }
+  /** Auto-create and activate a dedicated project (always on new PRD creation, or when none is selected). */
+  private ensureProject(existingProject: string | undefined, title: string, platform: TargetPlatform, forceNew = false): { projectId: string; autoCreatedProjectId?: string } {
+    if (existingProject && !forceNew) return { projectId: existingProject }
     const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20) || 'product'
     const id = `proj-${slug}-${randomUUID().slice(0, 4)}`
     try {
@@ -311,11 +324,23 @@ export class StudioGeneratorV2 {
     }
   }
 
+  /** Role-safe Skill resolution: never leak PM-only skills into UI/FE, while preserving role:'all' inheritance. */
+  private resolveRoleParadigm(role: 'pm' | 'ui' | 'fe', explicitId?: string, upstreamId?: string | null): string | undefined {
+    if (explicitId && explicitId.trim()) return explicitId.trim()
+    if (upstreamId) {
+      const up = this.app.designParadigms.get(upstreamId)
+      if (up && (up.role === 'all' || up.role === role)) return up.id
+    }
+    if (role === 'pm') return 'pm-rigorous-prd'
+    return undefined
+  }
+
   /** Role 1 (PM): multi-select, multi-round clarification questions in plain Chinese. */
   async clarifyGoal(input: {
     goal: string
     platform?: TargetPlatform
     pinnedCardIds?: string[]
+    paradigmId?: string
     previousQA?: Array<{ question: string; answers: string[] }>
     round?: number
   }, project?: string): Promise<{ round: number; questions: ClarifyQuestion[] }> {
@@ -323,11 +348,14 @@ export class StudioGeneratorV2 {
     if (!goal) fail('GOAL_REQUIRED', { message: '请先简单写下你的产品想法。' })
     const platform: TargetPlatform = input.platform === 'mobile' ? 'mobile' : 'web'
     const round = Math.max(1, Number(input.round ?? (Array.isArray(input.previousQA) && input.previousQA.length ? 2 : 1)))
+    const resolvedParadigmId = this.resolveRoleParadigm('pm', input.paradigmId)
 
     const assembled = await assembleGenerationContext(this.app, {
       goal,
+      role: 'pm',
       project,
       pinnedCardIds: input.pinnedCardIds,
+      paradigmId: resolvedParadigmId,
       k: 4,
     })
 
@@ -338,14 +366,14 @@ export class StudioGeneratorV2 {
 
     const prompt = [
       `你是经验丰富的产品顾问，正在帮产品经理通过第 ${round} 轮选择题理清【${platform === 'mobile' ? '手机 APP 端' : '电脑 PC 端'}】产品需求。`,
-      '请提出 **3 到 5 个支持多选的澄清选择题**。语言通俗易懂，不要用技术术语；每题提供 3~5 个具体选项。',
+      '请严格结合下方指定的产品设计 Skill 方法论提出 **3 到 5 个支持多选的高含金量澄清选择题**（直击目标用户、范围边界/Non-Goals、核心流转、异常与权限或留存闭环）。语言通俗易懂，每题提供 3~5 个具体选项。',
       '严格输出 JSON 数组（不要多余文字）：',
       '[{"id":"q1","question":"这个产品需要包含哪些核心页面？（可多选）","options":["首页概览","列表与筛选页","详情与编辑页","个人中心/设置"]}]',
       '',
       `目标平台：${platform === 'mobile' ? 'APP 移动端' : 'PC 电脑端'}`,
       `产品想法：\n${goal}`,
       prevBlock,
-      assembled.promptContext ? `\n可参考素材：\n${assembled.promptContext.slice(0, 2500)}` : '',
+      assembled.promptContext ? `\n产品设计 Skill 与参考素材：\n${assembled.promptContext.slice(0, 3500)}` : '',
     ].filter(Boolean).join('\n\n')
 
     const res = await this.app.router.runText(prompt, { role: 'text' })
@@ -383,21 +411,31 @@ export class StudioGeneratorV2 {
     pinnedCardIds?: string[]
     designSystemId?: string
     paradigmId?: string
+    jobId?: string
+    background?: boolean
+    createProject?: boolean
     requirementMatrix?: any[]
     clarifications?: Array<{ question: string; answer?: string; answers?: string[] }>
-  }, project?: string): Promise<StudioArtifactRecord> {
+  }, project?: string): Promise<any> {
     const goal = String(input.goal ?? '').trim()
     if (!goal) fail('GOAL_REQUIRED', { message: '请输入产品目标或需求描述。' })
     const platform: TargetPlatform = input.platform === 'mobile' ? 'mobile' : 'web'
+    const resolvedParadigmId = this.resolveRoleParadigm('pm', input.paradigmId)
+    const jobId = (input.jobId || input.background) ? this.jobs.start(input.jobId, 'prd', '生成产品方案 (PRD)', [{ id: 'prd', label: 'PRD 文档与页面清单' }]) : undefined
 
-    const assembled = await assembleGenerationContext(this.app, {
-      goal,
-      project,
-      pinnedCardIds: input.pinnedCardIds,
-      designSystemId: input.designSystemId,
-      paradigmId: input.paradigmId,
-      requirementMatrix: input.requirementMatrix,
-    })
+    const run = async (): Promise<StudioArtifactRecord> => {
+    try {
+      this.jobs.updateItem(jobId, 'prd', { status: 'assembling', stageText: '正在装配产品 Skill 与参考素材…' })
+      const assembled = await assembleGenerationContext(this.app, {
+        goal,
+        role: 'pm',
+        project,
+        pinnedCardIds: input.pinnedCardIds,
+        designSystemId: input.designSystemId,
+        paradigmId: resolvedParadigmId,
+        requirementMatrix: input.requirementMatrix,
+      })
+      this.jobs.updateItem(jobId, 'prd', { status: 'generating', stageText: '正在撰写 PRD 与业务流程图…' })
 
     const clarifyBlock = Array.isArray(input.clarifications) && input.clarifications.length
       ? '## 产品经理已确认的多选澄清要点\n' + input.clarifications
@@ -413,12 +451,13 @@ export class StudioGeneratorV2 {
       `你是资深产品总监与信息架构师。请基于用户目标与参考知识，为【${platform === 'mobile' ? '手机 APP 端' : '电脑 PC 端'}】撰写一份高密度中文 Markdown PRD。`,
       '要求：',
       '1. 结合具体业务对象、真实字段和典型场景展开，总字数控制在 2000~3500 字以内以便快速阅读。',
-      '2. 必须包含以下结构：',
+      '2. 必须严格遵循注入的产品设计 Skill 方法论，并包含以下结构：',
       '   - `# <具体产品或模块名称>（PRD）`（第一行 H1 必须直接写具体产品名，严禁写「产品名称与定位」）',
+      '   - `## 目标与范围边界（Goals & Non-Goals）`（明确本期目标、目标用户痛点与本期明确不做的事项）',
       '   - `## 核心业务流程图`（使用标准 ` ```mermaid ` `flowchart TD` 代码块，节点简洁清晰）',
       '   - `## 信息架构与页面清单`（用 Markdown 表格列出 3~5 个核心页面：页面名称 | 路径 | 核心任务 | 关键元素）',
-      '   - `## 逐页功能与交互细节`（说明每页布局分区、核心交互与跳转关系）',
-      '   - `## 核心信息字段与验收标准`（关键字段、权限边界与可验证场景）',
+      '   - `## 逐页功能与交互细节`（说明每页布局分区、核心交互、异常/空状态与跳转关系）',
+      '   - `## 核心信息字段与验收标准`（关键字段、权限边界与可验证 Given/When/Then 场景）',
       '3. 在文档最末尾附带一段隐藏 HTML 注释用于系统解析多页面清单与跳转关系（严格合法 JSON）：',
       '   `<!-- PAGES_JSON {"pages":[{"id":"home","name":"首页","route":"/home","summary":"核心功能说明","isPrimary":true},{"id":"detail","name":"详情页","route":"/detail","summary":"详情说明"}],"transitions":[{"from":"home","to":"detail","trigger":"点击列表项"}]} -->`',
       '',
@@ -438,7 +477,7 @@ export class StudioGeneratorV2 {
     const namedMatch = /产品名称[：:]\s*([^\n]+)/.exec(markdown)
     const title = input.title?.trim() || (rawH1 && !/^产品名称与定位$/.test(rawH1) ? rawH1 : (namedMatch?.[1]?.trim() || goal.slice(0, 32)))
 
-    const { projectId, autoCreatedProjectId } = this.ensureProject(project, title, platform)
+    const { projectId, autoCreatedProjectId } = this.ensureProject(project, title, platform, input.createProject !== false)
 
     const id = `prd-${randomUUID().slice(0, 10)}`
     const now = new Date().toISOString()
@@ -474,7 +513,154 @@ export class StudioGeneratorV2 {
       createdAt: now,
       updatedAt: now,
     }
-    return this.persist(record)
+    const saved = this.persist(record)
+    this.jobs.updateItem(jobId, 'prd', { status: 'done', stageText: 'PRD 已生成' })
+    this.jobs.finish(jobId, 'done', `已完成「${title}」`, { record: saved })
+    return saved
+    } catch (err: any) {
+      const msg = err?.details?.message || err?.message || String(err)
+      this.jobs.updateItem(jobId, 'prd', { status: 'failed', stageText: '生成失败', error: msg })
+      this.jobs.finish(jobId, 'failed', msg)
+      throw err
+    }
+    }
+    if (input.background && jobId) {
+      void run().catch(() => {})
+      return { accepted: true, jobId }
+    }
+    return run()
+  }
+
+  /** Role 1 (PM): audit current PRD against active product design Skill, optionally auto-patching into a new revision (supports background execution + persisted audit). */
+  async auditPrd(input: {
+    id: string
+    paradigmId?: string
+    autoApply?: boolean
+    gaps?: PrdAuditResult['gaps']
+    jobId?: string
+    background?: boolean
+  }): Promise<{
+    accepted?: boolean
+    jobId?: string
+    audit?: PrdAuditResult
+    record?: StudioArtifactRecord
+  }> {
+    const record = this.get(input.id)
+    if (record.kind !== 'prd') fail('INVALID_ARGUMENTS', { message: '只有产品方案 (PRD) 支持按产品 Skill 查漏补缺。' })
+    const pid = this.resolveRoleParadigm('pm', input.paradigmId, record.paradigmId)
+    const pBlock = this.app.designParadigms.getPromptBlock(pid)
+    const paradigmName = pBlock.paradigm?.name || '严谨产品规格与边界控制'
+
+    const title = input.autoApply ? `按「${paradigmName}」补全升级 PRD` : `对照「${paradigmName}」查漏补缺`
+    const steps = input.autoApply
+      ? [{ id: 'patch', label: '按缺口清单补全并升级 PRD' }]
+      : [{ id: 'audit', label: `对照「${paradigmName}」审查缺口` }]
+    const jobId = (input.jobId || input.background)
+      ? this.jobs.start(input.jobId, 'audit', title, steps, record.id)
+      : undefined
+
+    const run = async (): Promise<{ audit: PrdAuditResult; record?: StudioArtifactRecord }> => {
+      try {
+        const fresh = this.get(input.id)
+        const prev = fresh.revisions.at(-1)!
+        let audit: PrdAuditResult
+
+        // Reuse existing persisted/passed audit gaps when autoApply is clicked so we don't pay twice!
+        if (input.autoApply && (Array.isArray(input.gaps) && input.gaps.length || prev.audit?.gaps?.length)) {
+          const reusedGaps = (Array.isArray(input.gaps) && input.gaps.length ? input.gaps : prev.audit!.gaps)
+          audit = prev.audit ?? {
+            score: 80,
+            summary: `沿用已审查出的 ${reusedGaps.length} 项缺口进行补全`,
+            paradigmName,
+            auditedAt: new Date().toISOString(),
+            gaps: reusedGaps,
+          }
+        } else {
+          this.jobs.updateItem(jobId, input.autoApply ? 'patch' : 'audit', { status: 'generating', stageText: `正在对照「${paradigmName}」逐项审查 PRD…` })
+          const auditPrompt = [
+            `你是资深产品评审专家。请严格对照下方产品设计 Skill「${paradigmName}」，审查这份 PRD 的完整度、逻辑漏洞与遗漏边界（重点检查 Goals/Non-Goals、异常/空状态、权限边界、页面跳转闭环、可测验收标准与风险评估）。`,
+            '只输出严格 JSON（不要多余文字）：',
+            '{"score":82,"summary":"一句话总体评价","gaps":[{"dimension":"范围边界/异常态/权限/验收标准/业务闭环","severity":"high|medium|low","issue":"具体遗漏或模糊点","suggestion":"可执行的补充建议"}]}',
+            pBlock.block,
+            `当前 PRD：\n${prev.content.slice(0, 12000)}`,
+          ].filter(Boolean).join('\n\n')
+
+          const res = await this.app.router.runText(auditPrompt, { role: 'text' })
+          const parsed = parseJsonSafe<any>(res.text, {})
+          const gaps = Array.isArray(parsed.gaps) && parsed.gaps.length
+            ? parsed.gaps.slice(0, 8).map((g: any) => ({
+                dimension: String(g.dimension || '产品完整性'),
+                severity: (['high', 'medium', 'low'].includes(String(g.severity)) ? g.severity : 'medium') as 'high' | 'medium' | 'low',
+                issue: String(g.issue || '').trim(),
+                suggestion: String(g.suggestion || '').trim(),
+              })).filter((g: any) => g.issue)
+            : [{ dimension: '边界与验收', severity: 'medium' as const, issue: '建议补充异常/空状态与明确 Non-Goals 边界', suggestion: '在对应页面增加空态引导与失败重试说明' }]
+
+          audit = {
+            score: Math.min(100, Math.max(40, Number(parsed.score) || 78)),
+            summary: String(parsed.summary || `已对照「${paradigmName}」识别出 ${gaps.length} 项可优化缺口。`),
+            paradigmName,
+            auditedAt: new Date().toISOString(),
+            gaps,
+          }
+          prev.audit = audit
+          this.persist(fresh)
+        }
+
+        if (!input.autoApply) {
+          this.jobs.updateItem(jobId, 'audit', { status: 'done', stageText: `审查完成（${audit.score} 分 · ${audit.gaps.length} 项建议）` })
+          this.jobs.finish(jobId, 'done', audit.summary, { audit, record: fresh })
+          return { audit, record: fresh }
+        }
+
+        this.jobs.updateItem(jobId, 'patch', { status: 'generating', stageText: `正在按 ${audit.gaps.length} 项缺口补全重写 PRD…` })
+        const gapLines = audit.gaps.map((g, i) => `${i + 1}. [${g.dimension}] ${g.issue} → 补充：${g.suggestion}`).join('\n')
+        const patchPrompt = [
+          `你是资深产品总监。请对照产品设计 Skill「${paradigmName}」与下方查漏补缺清单，在不删减原有有效内容的前提下，将缺失的章节、边界条件、异常态与可测验收标准完整补齐，输出升级后的完整中文 Markdown PRD。`,
+          '在文档最末尾保留最新的隐藏 `<!-- PAGES_JSON ... -->` 注释。',
+          pBlock.block,
+          `必须补齐的缺口清单：\n${gapLines}`,
+          `原 PRD：\n${prev.content}`,
+        ].filter(Boolean).join('\n\n')
+
+        const patchRes = await this.app.router.runText(patchPrompt, { role: 'text' })
+        const rawMarkdown = patchRes.text.trim()
+        const { pages, transitions } = extractPagesFromPrd(rawMarkdown, fresh.goal)
+        const nextContent = rawMarkdown.replace(/<!--\s*PAGES_JSON[\s\S]*?-->/gi, '').trim()
+        const nextRev = fresh.currentRevision + 1
+        const now = new Date().toISOString()
+        const dir = this.artifactDir(fresh.id, nextRev)
+        writeFileSync(join(dir, 'prd.md'), nextContent, 'utf8')
+        if (pages.length) fresh.pages = pages
+        if (transitions.length) fresh.transitions = transitions
+        fresh.currentRevision = nextRev
+        fresh.revisions.push({
+          revision: nextRev,
+          createdAt: now,
+          instruction: `按「${paradigmName}」查漏补缺自动升级`,
+          content: nextContent,
+          contentHash: sha256(nextContent),
+          referencesUsed: prev.referencesUsed,
+          designSystemId: prev.designSystemId,
+          appliedAssets: prev.appliedAssets,
+        })
+        const saved = this.persist(fresh)
+        this.jobs.updateItem(jobId, 'patch', { status: 'done', stageText: `已升级至 v${nextRev}` })
+        this.jobs.finish(jobId, 'done', `已按「${paradigmName}」补全缺口并升级至 v${nextRev}`, { audit, record: saved })
+        return { audit, record: saved }
+      } catch (err: any) {
+        const msg = err?.details?.message || err?.message || String(err)
+        this.jobs.updateItem(jobId, input.autoApply ? 'patch' : 'audit', { status: 'failed', stageText: '执行失败', error: msg })
+        this.jobs.finish(jobId, 'failed', msg)
+        throw err
+      }
+    }
+
+    if (input.background && jobId) {
+      void run().catch(() => {})
+      return { accepted: true, jobId }
+    }
+    return run()
   }
 
   /** Update editable page list & transitions on a PRD or UI artifact. */
@@ -503,11 +689,13 @@ export class StudioGeneratorV2 {
     designSystemIds?: string[]
     componentVariantIds?: string[]
     paradigmId?: string
+    jobId?: string
+    background?: boolean
     pinnedCardIds?: string[]
     pages?: PageSpec[]
     transitions?: PageTransition[]
     renderScreenshots?: boolean
-  }, project?: string): Promise<StudioArtifactRecord> {
+  }, project?: string): Promise<any> {
     let prdMarkdown = ''
     let goal = String(input.goal ?? '').trim()
     let pinnedCardIds = input.pinnedCardIds ?? []
@@ -515,7 +703,7 @@ export class StudioGeneratorV2 {
     let pages: PageSpec[] = input.pages ?? []
     let transitions: PageTransition[] = input.transitions ?? []
     let inheritedProject = project
-    let paradigmId = input.paradigmId
+    let upstreamParadigmId: string | null | undefined
 
     if (input.sourcePrdId) {
       const prd = this.get(input.sourcePrdId)
@@ -526,8 +714,9 @@ export class StudioGeneratorV2 {
       if (!pages.length && prd.pages?.length) pages = prd.pages
       if (!transitions.length && prd.transitions?.length) transitions = prd.transitions
       if (!inheritedProject && prd.projectId) inheritedProject = prd.projectId
-      if (!paradigmId && prd.paradigmId) paradigmId = prd.paradigmId
+      upstreamParadigmId = prd.paradigmId
     }
+    const paradigmId = this.resolveRoleParadigm('ui', input.paradigmId, upstreamParadigmId)
     if (!goal && !prdMarkdown) fail('GOAL_REQUIRED', { message: '请输入页面视觉设计目标，或先从产品经理阶段承接一份 PRD。' })
     if (!pages.length) {
       pages = [{ id: 'home', name: '主页面', route: '/home', summary: goal.slice(0, 80), isPrimary: true }]
@@ -542,66 +731,108 @@ export class StudioGeneratorV2 {
     const id = `ui-${randomUUID().slice(0, 10)}`
     const now = new Date().toISOString()
     const dir = this.artifactDir(id, 1)
+    const jobId = (input.jobId || input.background)
+      ? this.jobs.start(
+          input.jobId,
+          'ui-design',
+          `并行生成 ${rawDsIds.length} 套主页面视觉稿`,
+          rawDsIds.map((dsId, i) => {
+            const dsName = this.app.designSystems.get(dsId, inheritedProject)?.name || dsId
+            return { id: dsId, label: `${rawDsIds.length > 1 ? `方案 ${String.fromCharCode(65 + i)}` : '主方案'} · ${dsName.split('·')[0]!.trim()}` }
+          }),
+          id,
+        )
+      : undefined
 
-    const built = await Promise.all(rawDsIds.map(async (dsId, i) => {
+    const run = async (): Promise<StudioArtifactRecord> => {
+    const settled = await Promise.allSettled(rawDsIds.map(async (dsId, i) => {
       const variantId = `v${i + 1}-${dsId.replace(/[^a-z0-9_-]/gi, '').slice(0, 16)}`
       const label = rawDsIds.length > 1 ? `方案 ${String.fromCharCode(65 + i)}` : '主视觉方案'
-      const assembled = await assembleGenerationContext(this.app, {
-        goal: goal || '高保真 UI 视觉设计稿',
-        project: inheritedProject,
-        pinnedCardIds,
-        designSystemId: dsId,
-        componentVariantIds: input.componentVariantIds,
-        paradigmId,
-      })
-      const ds = assembled.designSystem!
-      const isMobile = platform === 'mobile' || ds.platform === 'mobile'
+      const dsMeta = this.app.designSystems.get(dsId, inheritedProject)
+      try {
+        this.jobs.updateItem(jobId, dsId, { status: 'assembling', stageText: '正在装配视觉范式与组件骨架…' })
+        const assembled = await assembleGenerationContext(this.app, {
+          goal: goal || '高保真 UI 视觉设计稿',
+          role: 'ui',
+          project: inheritedProject,
+          pinnedCardIds,
+          designSystemId: dsId,
+          componentVariantIds: input.componentVariantIds,
+          paradigmId,
+        })
+        const ds = assembled.designSystem!
+        const isMobile = platform === 'mobile' || ds.platform === 'mobile'
 
-      const prompt = [
-        `你是资深 UI 视觉总监。请为【${isMobile ? '手机 APP 端 (390px)' : '电脑 PC 端 (1440px)'}】产品的主页面「${primaryPage.name}」打造【${label} · ${ds.name}】方向的高保真视觉设计稿（完整单文件 HTML+CSS+可选交互JS）。`,
-        '硬性视觉与组件结构规范：',
-        '1. 严格应用注入的 `--ds-*` 视觉令牌与常驻专业设计法则，拒绝千篇一律的灰白纯文字模板。',
-        '2. **语义区块标注（必须遵守）**：给页面每个主要视觉模块加上 `data-section="<英文id>" data-section-name="<中文名称>" data-component-type="<timeline-progress|gallery-showcase|segmented-nav|list-preview|kpi-overview|detail-overlay>"` 属性，方便用户点选任意区块做融合组件替换或 AI 局部修改。',
-        '3. **视觉配图与矢量图标增强**：严禁用零散 Emoji 敷衍替代界面图标；统一使用 1.75px~2px 线性/双色内联 SVG 图标，并为首屏焦点区、核心卡片封面或路径节点绘制精致的主题色内联 SVG 场景插画或渐变视觉底纹（100% 离线不裂图）。',
-        '4. **表格与窄视口防重叠**：所有表格外层必须包 `overflow-x: auto`，姓名/标题首列必须设 `min-width: 180px; white-space: nowrap`。',
-        isMobile ? '5. 按 390px 手机画框居中呈现，含顶部状态/标题栏与固定底部 TabBar（≥44px 热区）。' : '5. 按现代桌面端布局呈现，层次清晰、无横向溢出。',
-        '6. 在 `<head>` 中加入 `<meta name="design-rationale" content="一句话说明设计思路与视觉亮点">`。',
-        '7. 只输出完整 HTML 代码，不要额外说明。',
-        '',
-        `主页面：${primaryPage.name}（${primaryPage.summary}）`,
-        pages.length > 1 ? `全站页面清单（可在导航栏体现入口）：${pages.map(p => p.name).join('、')}` : '',
-        `总体产品目标：\n${goal}`,
-        prdMarkdown ? `\n承接的产品 PRD：\n${prdMarkdown.slice(0, 5000)}` : '',
-        assembled.promptContext ? `\n${assembled.promptContext}` : '',
-      ].filter(Boolean).join('\n\n')
+        this.jobs.updateItem(jobId, dsId, { status: 'generating', stageText: `AI 正在绘制「${ds.name.split('·')[0]!.trim()}」HTML/CSS…` })
+        const prompt = [
+          `你是资深 UI 视觉总监。请为【${isMobile ? '手机 APP 端 (390px)' : '电脑 PC 端 (1440px)'}】产品的主页面「${primaryPage.name}」打造【${label} · ${ds.name}】方向的高保真视觉设计稿（完整单文件 HTML+CSS+可选交互JS）。`,
+          '硬性视觉与组件结构规范：',
+          '1. 严格应用注入的 `--ds-*` 视觉令牌与常驻专业设计法则，拒绝千篇一律的灰白纯文字模板。',
+          '2. **语义区块标注（必须遵守）**：给页面每个主要视觉模块加上 `data-section="<英文id>" data-section-name="<中文名称>" data-component-type="<timeline-progress|gallery-showcase|segmented-nav|list-preview|kpi-overview|detail-overlay>"` 属性，方便用户点选任意区块做融合组件替换或 AI 局部修改。',
+          '3. **视觉配图与矢量图标增强**：严禁用零散 Emoji 敷衍替代界面图标；统一使用 1.75px~2px 线性/双色内联 SVG 图标，并为首屏焦点区、核心卡片封面或路径节点绘制精致的主题色内联 SVG 场景插画或渐变视觉底纹（100% 离线不裂图）。',
+          '4. **表格与窄视口防重叠**：所有表格外层必须包 `overflow-x: auto`，姓名/标题首列必须设 `min-width: 180px; white-space: nowrap`。',
+          isMobile ? '5. 按 390px 手机画框居中呈现，含顶部状态/标题栏与固定底部 TabBar（≥44px 热区）。' : '5. 按现代桌面端布局呈现，层次清晰、无横向溢出。',
+          '6. 在 `<head>` 中加入 `<meta name="design-rationale" content="一句话说明设计思路与视觉亮点">`。',
+          '7. 只输出完整 HTML 代码，不要额外说明。',
+          '',
+          `主页面：${primaryPage.name}（${primaryPage.summary}）`,
+          pages.length > 1 ? `全站页面清单（可在导航栏体现入口）：${pages.map(p => p.name).join('、')}` : '',
+          `总体产品目标：\n${goal}`,
+          prdMarkdown ? `\n承接的产品 PRD：\n${prdMarkdown.slice(0, 5000)}` : '',
+          assembled.promptContext ? `\n${assembled.promptContext}` : '',
+        ].filter(Boolean).join('\n\n')
 
-      const res = await this.app.router.runText(prompt, { role: 'code', kind: 'coding' })
-      const html = injectDesignTokensCss(extractHtmlDocument(res.text), ds)
-      const rationaleMatch = /<meta\s+name=["']design-rationale["']\s+content=["']([^"']+)["']/i.exec(html)
-      const rationale = rationaleMatch?.[1]?.trim() || `基于「${ds.name}」构建，突出${ds.styleKeywords.slice(0, 3).join('、')}气质。`
+        const res = await this.app.router.runText(prompt, { role: 'code', kind: 'coding' })
+        const html = injectDesignTokensCss(extractHtmlDocument(res.text), ds)
+        const rationaleMatch = /<meta\s+name=["']design-rationale["']\s+content=["']([^"']+)["']/i.exec(html)
+        const rationale = rationaleMatch?.[1]?.trim() || `基于「${ds.name}」构建，突出${ds.styleKeywords.slice(0, 3).join('、')}气质。`
 
-      const vDir = join(dir, variantId)
-      mkdirSync(vDir, { recursive: true })
-      writeFileSync(join(vDir, 'design.html'), html, 'utf8')
-      const screenshots = input.renderScreenshots === false
-        ? []
-        : await this.captureScreenshots(html, vDir, isMobile, `${variantId}-`)
-
-      return {
-        referencesUsed: assembled.referencesUsed,
-        appliedAssets: assembled.appliedAssets,
-        variant: {
-          id: variantId,
-          label: `${label} · ${ds.name.split('·')[0]!.trim()}`,
-          designSystemId: ds.id,
-          designSystemName: ds.name,
-          rationale,
-          html,
-          contentHash: sha256(html),
-          screenshots,
-        } as UiDesignVariant,
+        const vDir = join(dir, variantId)
+        mkdirSync(vDir, { recursive: true })
+        writeFileSync(join(vDir, 'design.html'), html, 'utf8')
+        let screenshots: ScreenshotItem[] = []
+        if (input.renderScreenshots !== false) {
+          this.jobs.updateItem(jobId, dsId, { status: 'screenshotting', stageText: '正在渲染多视口预览图…' })
+          screenshots = await this.captureScreenshots(html, vDir, isMobile, `${variantId}-`)
+        }
+        this.jobs.updateItem(jobId, dsId, { status: 'done', stageText: '已完成' })
+        return {
+          referencesUsed: assembled.referencesUsed,
+          appliedAssets: assembled.appliedAssets,
+          variant: {
+            id: variantId,
+            label: `${label} · ${ds.name.split('·')[0]!.trim()}`,
+            designSystemId: ds.id,
+            designSystemName: ds.name,
+            rationale,
+            html,
+            contentHash: sha256(html),
+            screenshots,
+          } as UiDesignVariant,
+        }
+      } catch (err: any) {
+        const msg = err?.details?.message || err?.message || String(err)
+        this.jobs.updateItem(jobId, dsId, { status: 'failed', stageText: '生成失败', error: msg })
+        throw { designSystemId: dsId, designSystemName: dsMeta?.name || dsId, error: msg }
       }
     }))
+
+    const built = settled
+      .filter((r): r is PromiseFulfilledResult<any> => r.status === 'fulfilled')
+      .map(r => r.value)
+    const failedVariants = settled
+      .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+      .map(r => ({
+        designSystemId: String(r.reason?.designSystemId || 'unknown'),
+        designSystemName: String(r.reason?.designSystemName || '未知风格'),
+        error: String(r.reason?.error || r.reason?.message || r.reason || '生成失败'),
+      }))
+
+    if (!built.length) {
+      const summary = failedVariants.map(f => `${f.designSystemName}: ${f.error}`).join('；')
+      this.jobs.finish(jobId, 'failed', summary)
+      fail('UI_GENERATION_FAILED', { message: `所有视觉方案均生成失败：${summary}` })
+    }
 
     const variants = built.map(b => b.variant)
     const referencesUsed = built[0]?.referencesUsed ?? []
@@ -632,7 +863,7 @@ export class StudioGeneratorV2 {
       title,
       goal,
       sourcePrdId: input.sourcePrdId,
-      finalizedVariantId: variants.length === 1 ? first.id : null,
+      finalizedVariantId: variants.length === 1 && !failedVariants.length ? first.id : null,
       designSystemId: first.designSystemId,
       paradigmId: appliedAssets?.paradigm?.id ?? null,
       appliedAssets,
@@ -651,12 +882,107 @@ export class StudioGeneratorV2 {
         appliedAssets,
         screenshots: first.screenshots,
         variants,
+        ...(failedVariants.length ? { failedVariants } : {}),
         pageDrafts,
       }],
       createdAt: now,
       updatedAt: now,
     }
-    return this.persist(record)
+    const saved = this.persist(record)
+    this.jobs.finish(
+      jobId,
+      failedVariants.length ? 'partial' : 'done',
+      failedVariants.length ? `成功 ${variants.length} 套，失败 ${failedVariants.length} 套（可单套重试）` : `已生成 ${variants.length} 套方案`,
+      { record: saved },
+    )
+    return saved
+    }
+    if (input.background && jobId) {
+      void run().catch(() => {})
+      return { accepted: true, jobId, id }
+    }
+    return run()
+  }
+
+  /** Role 2 (UI Designer): retry a single failed style variant and merge into current revision. */
+  async retryUiVariant(input: { id: string; designSystemId: string; jobId?: string; background?: boolean; renderScreenshots?: boolean }, project?: string): Promise<any> {
+    const record = this.get(input.id)
+    if (record.kind !== 'ui-design') fail('INVALID_ARGUMENTS', { message: '只有 UI 设计稿支持重试失败方案。' })
+    const latest = record.revisions.at(-1)!
+    const dsId = String(input.designSystemId || '').trim()
+    if (!dsId) fail('INVALID_ARGUMENTS', { message: '请指定要重试的视觉风格 ID。' })
+    const prdMarkdown = record.sourcePrdId ? (this.get(record.sourcePrdId).revisions.at(-1)?.content ?? '') : ''
+    const primaryPage = record.pages?.find(p => p.isPrimary) ?? record.pages?.[0] ?? { id: 'home', name: '主页面', route: '/home', summary: record.goal.slice(0, 80), isPrimary: true }
+    const dsMeta = this.app.designSystems.get(dsId, project ?? record.projectId ?? undefined)
+    const jobId = (input.jobId || input.background) ? this.jobs.start(input.jobId, 'ui-design', `重试方案 · ${dsMeta.name}`, [{ id: dsId, label: dsMeta.name }], record.id) : undefined
+
+    const run = async (): Promise<StudioArtifactRecord> => {
+    try {
+      this.jobs.updateItem(jobId, dsId, { status: 'assembling', stageText: '正在装配视觉上下文…' })
+      const assembled = await assembleGenerationContext(this.app, {
+        goal: record.goal || '高保真 UI 视觉设计稿',
+        role: 'ui',
+        project: project ?? record.projectId ?? undefined,
+        pinnedCardIds: record.pinnedCardIds,
+        designSystemId: dsId,
+        paradigmId: record.paradigmId ?? undefined,
+      })
+      const ds = assembled.designSystem!
+      const isMobile = record.platform === 'mobile' || ds.platform === 'mobile'
+      const variantIdx = (latest.variants?.length ?? 0) + 1
+      const variantId = `v${variantIdx}-${dsId.replace(/[^a-z0-9_-]/gi, '').slice(0, 16)}`
+      const label = `方案 ${String.fromCharCode(64 + variantIdx)}`
+
+      this.jobs.updateItem(jobId, dsId, { status: 'generating', stageText: `AI 正在重绘「${ds.name.split('·')[0]!.trim()}」…` })
+      const prompt = [
+        `你是资深 UI 视觉总监。请为【${isMobile ? '手机 APP 端 (390px)' : '电脑 PC 端 (1440px)'}】产品的主页面「${primaryPage.name}」打造【${label} · ${ds.name}】方向的高保真视觉设计稿（完整单文件 HTML+CSS+可选交互JS）。`,
+        '严格应用 `--ds-*` 视觉令牌、标注 `data-section` 与 `data-section-name`，在 `<head>` 写 `<meta name="design-rationale" content="...">`，只输出完整 HTML 代码。',
+        `主页面：${primaryPage.name}（${primaryPage.summary}）`,
+        `总体产品目标：\n${record.goal}`,
+        prdMarkdown ? `\n承接的产品 PRD：\n${prdMarkdown.slice(0, 5000)}` : '',
+        assembled.promptContext ? `\n${assembled.promptContext}` : '',
+      ].filter(Boolean).join('\n\n')
+
+      const res = await this.app.router.runText(prompt, { role: 'code', kind: 'coding' })
+      const html = injectDesignTokensCss(extractHtmlDocument(res.text), ds)
+      const rationaleMatch = /<meta\s+name=["']design-rationale["']\s+content=["']([^"']+)["']/i.exec(html)
+      const rationale = rationaleMatch?.[1]?.trim() || `基于「${ds.name}」构建。`
+      const dir = this.artifactDir(record.id, record.currentRevision)
+      const vDir = join(dir, variantId)
+      mkdirSync(vDir, { recursive: true })
+      writeFileSync(join(vDir, 'design.html'), html, 'utf8')
+      let screenshots: ScreenshotItem[] = []
+      if (input.renderScreenshots !== false) {
+        this.jobs.updateItem(jobId, dsId, { status: 'screenshotting', stageText: '正在渲染预览图…' })
+        screenshots = await this.captureScreenshots(html, vDir, isMobile, `${variantId}-`)
+      }
+      latest.variants = [...(latest.variants ?? []), {
+        id: variantId,
+        label: `${label} · ${ds.name.split('·')[0]!.trim()}`,
+        designSystemId: ds.id,
+        designSystemName: ds.name,
+        rationale,
+        html,
+        contentHash: sha256(html),
+        screenshots,
+      }]
+      latest.failedVariants = (latest.failedVariants ?? []).filter(f => f.designSystemId !== dsId)
+      const saved = this.persist(record)
+      this.jobs.updateItem(jobId, dsId, { status: 'done', stageText: '重试成功' })
+      this.jobs.finish(jobId, 'done', `方案「${ds.name}」已补齐`, { record: saved })
+      return saved
+    } catch (err: any) {
+      const msg = err?.details?.message || err?.message || String(err)
+      this.jobs.updateItem(jobId, dsId, { status: 'failed', stageText: '重试失败', error: msg })
+      this.jobs.finish(jobId, 'failed', msg)
+      throw err
+    }
+    }
+    if (input.background && jobId) {
+      void run().catch(() => {})
+      return { accepted: true, jobId }
+    }
+    return run()
   }
 
   /** Role 2 (UI Designer): finalize primary variant. */
@@ -679,8 +1005,8 @@ export class StudioGeneratorV2 {
     return this.persist(record)
   }
 
-  /** Role 2 (UI Designer) Stage 2: generate remaining pages in parallel (concurrency 2) inheriting finalized visual style. */
-  async generateRemainingPages(input: { id: string; pageIds?: string[]; concurrency?: number }, project?: string): Promise<StudioArtifactRecord> {
+  /** Role 2 (UI Designer) Stage 2: generate remaining pages in parallel (concurrency 2) with per-page persist & partial fault tolerance. */
+  async generateRemainingPages(input: { id: string; pageIds?: string[]; concurrency?: number; jobId?: string; background?: boolean }, project?: string): Promise<any> {
     const record = this.get(input.id)
     if (record.kind !== 'ui-design') fail('INVALID_ARGUMENTS', { message: '只有 UI 设计稿支持批量生成其余页面。' })
     const latest = record.revisions.at(-1)!
@@ -697,41 +1023,87 @@ export class StudioGeneratorV2 {
     const isMobile = record.platform === 'mobile' || ds.platform === 'mobile'
     const concurrency = Math.min(Math.max(Number(input.concurrency ?? 2), 1), 3)
     const dir = this.artifactDir(record.id, record.currentRevision)
+    const jobId = (input.jobId || input.background)
+      ? this.jobs.start(input.jobId, 'ui-pages', `并行生成其余 ${targets.length} 个页面（并发 ${concurrency}）`, targets.map(p => ({ id: p.id, label: p.name })), record.id)
+      : undefined
+
+    const run = async (): Promise<StudioArtifactRecord> => {
+    const failedMap = new Map<string, { pageId: string; name: string; error: string }>()
+    for (const prevFail of latest.failedPages ?? []) {
+      if (!targets.some(t => t.id === prevFail.pageId)) failedMap.set(prevFail.pageId, prevFail)
+    }
 
     const queue = [...targets]
+    let successCount = 0
     const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
       while (queue.length) {
         const page = queue.shift()!
-        const relTransitions = (record.transitions ?? []).filter(t => t.from === page.id || t.to === page.id)
-        const prompt = [
-          `你是资深 UI 视觉设计师。主页面已定稿（采用「${ds.name}」视觉体系），现在请严格沿用主页面的导航结构、配色、圆角、字阶与视觉气质，生成子页面「${page.name}（${page.route}）」的高保真单文件 HTML。`,
-          '要求：',
-          '1. 给每个主要区块标注 `data-section="<id>" data-section-name="<中文名>"`。',
-          '2. 表格必须包 `overflow-x: auto`，首列 `min-width: 180px; white-space: nowrap`。',
-          isMobile ? '3. 保持 390px 手机画框与统一底部 TabBar。' : '3. 保持与主页面一致的桌面端导航与布局骨架。',
-          '4. 只输出完整 HTML 代码。',
-          '',
-          `当前子页面：${page.name}（${page.summary}）`,
-          relTransitions.length ? `页面跳转关系：${relTransitions.map(t => `${t.from} -> ${t.to} (${t.trigger})`).join('；')}` : '',
-          `主页面参考 HTML（复用其设计语言与导航结构）：\n${chosen.html.slice(0, 6000)}`,
-        ].filter(Boolean).join('\n\n')
+        try {
+          this.jobs.updateItem(jobId, page.id, { status: 'generating', stageText: `正在生成「${page.name}」…` })
+          const relTransitions = (record.transitions ?? []).filter(t => t.from === page.id || t.to === page.id)
+          const prompt = [
+            `你是资深 UI 视觉设计师。主页面已定稿（采用「${ds.name}」视觉体系），现在请严格沿用主页面的导航结构、配色、圆角、字阶与视觉气质，生成子页面「${page.name}（${page.route}）」的高保真单文件 HTML。`,
+            '要求：',
+            '1. 给每个主要区块标注 `data-section="<id>" data-section-name="<中文名>"`。',
+            '2. 表格必须包 `overflow-x: auto`，首列 `min-width: 180px; white-space: nowrap`。',
+            isMobile ? '3. 保持 390px 手机画框与统一底部 TabBar。' : '3. 保持与主页面一致的桌面端导航与布局骨架。',
+            '4. 只输出完整 HTML 代码。',
+            '',
+            `当前子页面：${page.name}（${page.summary}）`,
+            relTransitions.length ? `页面跳转关系：${relTransitions.map(t => `${t.from} -> ${t.to} (${t.trigger})`).join('；')}` : '',
+            `主页面参考 HTML（复用其设计语言与导航结构）：\n${chosen.html.slice(0, 6000)}`,
+          ].filter(Boolean).join('\n\n')
 
-        const res = await this.app.router.runText(prompt, { role: 'code', kind: 'coding' })
-        const html = injectDesignTokensCss(extractHtmlDocument(res.text), ds)
-        writeFileSync(join(dir, `page-${page.id}.html`), html, 'utf8')
-        existing[page.id] = {
-          pageId: page.id,
-          name: page.name,
-          html,
-          contentHash: sha256(html),
-          revision: 1,
-          updatedAt: new Date().toISOString(),
+          const res = await this.app.router.runText(prompt, { role: 'code', kind: 'coding' })
+          const html = injectDesignTokensCss(extractHtmlDocument(res.text), ds)
+          writeFileSync(join(dir, `page-${page.id}.html`), html, 'utf8')
+          existing[page.id] = {
+            pageId: page.id,
+            name: page.name,
+            html,
+            contentHash: sha256(html),
+            revision: 1,
+            updatedAt: new Date().toISOString(),
+          }
+          failedMap.delete(page.id)
+          successCount++
+          latest.pageDrafts = existing
+          latest.failedPages = [...failedMap.values()]
+          this.persist(record)
+          this.jobs.updateItem(jobId, page.id, { status: 'done', stageText: '已完成' })
+        } catch (err: any) {
+          const msg = err?.details?.message || err?.message || String(err)
+          failedMap.set(page.id, { pageId: page.id, name: page.name, error: msg })
+          latest.failedPages = [...failedMap.values()]
+          this.persist(record)
+          this.jobs.updateItem(jobId, page.id, { status: 'failed', stageText: '生成失败', error: msg })
         }
       }
     })
     await Promise.all(workers)
     latest.pageDrafts = existing
-    return this.persist(record)
+    latest.failedPages = [...failedMap.values()]
+    const failCount = targets.filter(t => failedMap.has(t.id)).length
+    if (successCount === 0 && failCount > 0) {
+      const summary = [...failedMap.values()].map(f => `${f.name}: ${f.error}`).join('；')
+      this.jobs.finish(jobId, 'failed', summary)
+      this.persist(record)
+      fail('PAGES_GENERATION_FAILED', { message: `其余页面生成失败：${summary}` })
+    }
+    const saved = this.persist(record)
+    this.jobs.finish(
+      jobId,
+      failCount > 0 ? 'partial' : 'done',
+      failCount > 0 ? `完成 ${successCount} 页，失败 ${failCount} 页（可仅重试失败页）` : `全部 ${successCount} 页已完成`,
+      { record: saved },
+    )
+    return saved
+    }
+    if (input.background && jobId) {
+      void run().catch(() => {})
+      return { accepted: true, jobId }
+    }
+    return run()
   }
 
   /** Revise a single page independently inside a multi-page UI design. */
@@ -889,17 +1261,19 @@ export class StudioGeneratorV2 {
     pinnedCardIds?: string[]
     designSystemId?: string
     paradigmId?: string
+    jobId?: string
+    background?: boolean
     requirementMatrix?: any[]
     interactionNotes?: string
     renderScreenshots?: boolean
-  }, project?: string): Promise<StudioArtifactRecord> {
+  }, project?: string): Promise<any> {
     let prdMarkdown = ''
     let uiReferenceHtml = ''
     let uiRationale = ''
     let goal = String(input.goal ?? '').trim()
     let pinnedCardIds = input.pinnedCardIds ?? []
     let designSystemId = input.designSystemId
-    let paradigmId = input.paradigmId
+    let upstreamParadigmId: string | null | undefined
     let resolvedPrdId = input.sourcePrdId
     let platform: TargetPlatform = input.platform === 'mobile' ? 'mobile' : 'web'
     let pages: PageSpec[] = []
@@ -920,7 +1294,7 @@ export class StudioGeneratorV2 {
       if (!goal) goal = uiRec.goal
       if (!resolvedPrdId && uiRec.sourcePrdId) resolvedPrdId = uiRec.sourcePrdId
       if (!pinnedCardIds.length) pinnedCardIds = uiRec.pinnedCardIds
-      if (!paradigmId && uiRec.paradigmId) paradigmId = uiRec.paradigmId
+      if (!upstreamParadigmId && uiRec.paradigmId) upstreamParadigmId = uiRec.paradigmId
       if (!input.platform && uiRec.platform) platform = uiRec.platform
       if (uiRec.pages?.length) pages = uiRec.pages
       if (uiRec.transitions?.length) transitions = uiRec.transitions
@@ -938,25 +1312,33 @@ export class StudioGeneratorV2 {
       if (!goal) goal = prd.goal
       if (!pinnedCardIds.length) pinnedCardIds = prd.pinnedCardIds
       if (!designSystemId) designSystemId = prd.designSystemId ?? undefined
-      if (!paradigmId && prd.paradigmId) paradigmId = prd.paradigmId
+      if (!upstreamParadigmId && prd.paradigmId) upstreamParadigmId = prd.paradigmId
       if (!input.platform && prd.platform) platform = prd.platform
       if (!pages.length && prd.pages?.length) pages = prd.pages
       if (!transitions.length && prd.transitions?.length) transitions = prd.transitions
       if (!inheritedProject && prd.projectId) inheritedProject = prd.projectId
     }
 
+    const paradigmId = this.resolveRoleParadigm('fe', input.paradigmId, upstreamParadigmId)
+
     if (!goal && !prdMarkdown && !uiReferenceHtml) {
       fail('GOAL_REQUIRED', { message: '请输入前端交互需求，或先承接 UI 定稿 / 产品 PRD。' })
     }
 
-    const assembled = await assembleGenerationContext(this.app, {
-      goal: goal || '高保真交互原型',
-      project: inheritedProject,
-      pinnedCardIds,
-      designSystemId: designSystemId ?? (platform === 'mobile' ? 'apple-hig-mobile' : 'shadcn-ui'),
-      paradigmId,
-      requirementMatrix: input.requirementMatrix,
-    })
+    const jobId = (input.jobId || input.background) ? this.jobs.start(input.jobId, 'prototype', '生成可交互前端原型 DEMO', [{ id: 'proto', label: '交互原型 HTML/JS' }]) : undefined
+    const run = async (): Promise<StudioArtifactRecord> => {
+    try {
+      this.jobs.updateItem(jobId, 'proto', { status: 'assembling', stageText: '正在装配前端工程 Skill 与上游定稿…' })
+      const assembled = await assembleGenerationContext(this.app, {
+        goal: goal || '高保真交互原型',
+        role: 'fe',
+        project: inheritedProject,
+        pinnedCardIds,
+        designSystemId: designSystemId ?? (platform === 'mobile' ? 'apple-hig-mobile' : 'shadcn-ui'),
+        paradigmId,
+        requirementMatrix: input.requirementMatrix,
+      })
+      this.jobs.updateItem(jobId, 'proto', { status: 'generating', stageText: '正在编写交互逻辑与多页路由…' })
 
     const isMobile = platform === 'mobile' || assembled.designSystem?.platform === 'mobile'
     const prompt = [
@@ -990,9 +1372,11 @@ export class StudioGeneratorV2 {
     const dir = this.artifactDir(id, 1)
     writeFileSync(join(dir, 'index.html'), html, 'utf8')
 
-    const screenshots = input.renderScreenshots === false
-      ? []
-      : await this.captureScreenshots(html, dir, isMobile)
+    let screenshots: ScreenshotItem[] = []
+    if (input.renderScreenshots !== false) {
+      this.jobs.updateItem(jobId, 'proto', { status: 'screenshotting', stageText: '正在渲染多视口预览图…' })
+      screenshots = await this.captureScreenshots(html, dir, isMobile)
+    }
 
     const record: StudioArtifactRecord = {
       id,
@@ -1027,7 +1411,22 @@ export class StudioGeneratorV2 {
       createdAt: now,
       updatedAt: now,
     }
-    return this.persist(record)
+    const saved = this.persist(record)
+    this.jobs.updateItem(jobId, 'proto', { status: 'done', stageText: '原型已生成' })
+    this.jobs.finish(jobId, 'done', `已完成「${title}」`, { record: saved })
+    return saved
+    } catch (err: any) {
+      const msg = err?.details?.message || err?.message || String(err)
+      this.jobs.updateItem(jobId, 'proto', { status: 'failed', stageText: '生成失败', error: msg })
+      this.jobs.finish(jobId, 'failed', msg)
+      throw err
+    }
+    }
+    if (input.background && jobId) {
+      void run().catch(() => {})
+      return { accepted: true, jobId }
+    }
+    return run()
   }
 
   /** Role 3 (Frontend Developer): export clean React + Tailwind TSX component code (cached per revision). */
@@ -1075,12 +1474,15 @@ export class StudioGeneratorV2 {
     const now = new Date().toISOString()
     const dir = this.artifactDir(record.id, nextRev)
 
+    const paradigmBlock = this.app.designParadigms.getPromptBlock(record.paradigmId ?? undefined).block
+
     if (record.kind === 'prd') {
       const prompt = [
         '请根据产品经理的修改意见，在保留原 PRD 有效结构与细节的基础上进行精准修订，输出完整的修订后 Markdown PRD。',
+        paradigmBlock,
         `修改意见：\n${instruction}`,
         `当前 PRD（v${prev.revision}）：\n${prev.content}`,
-      ].join('\n\n')
+      ].filter(Boolean).join('\n\n')
       const res = await this.app.router.runText(prompt, { role: 'text' })
       const nextContent = res.text.trim()
       writeFileSync(join(dir, 'prd.md'), nextContent, 'utf8')
@@ -1207,8 +1609,10 @@ export class StudioGeneratorV2 {
     if (action === 'studio.v2.get') return this.get(args.id)
     if (action === 'studio.v2.clarify') return this.clarifyGoal(args, project)
     if (action === 'studio.v2.prd') return this.generatePrd(args, project)
+    if (action === 'studio.v2.auditPrd') return this.auditPrd(args)
     if (action === 'studio.v2.updatePages') return this.updatePages(args)
     if (action === 'studio.v2.uiDesign') return this.generateUiDesign(args, project)
+    if (action === 'studio.v2.retryUiVariant') return this.retryUiVariant(args, project)
     if (action === 'studio.v2.finalizeUi') return this.finalizeUiDesign(args)
     if (action === 'studio.v2.generatePages') return this.generateRemainingPages(args, project)
     if (action === 'studio.v2.revisePage') return this.revisePage(args, project)
@@ -1217,6 +1621,13 @@ export class StudioGeneratorV2 {
     if (action === 'studio.v2.exportReact') return this.exportReact(args)
     if (action === 'studio.v2.revise') return this.revise(args, project)
     if (action === 'studio.v2.preview') return this.openPreview(args.id, args.revision, args.variantId, args.pageId)
+    if (action === 'studio.v2.jobStatus') {
+      return {
+        job: args.jobId
+          ? this.jobs.get(String(args.jobId))
+          : this.jobs.findRunning(args.artifactId ? String(args.artifactId) : undefined, args.kind),
+      }
+    }
     fail('INVALID_ACTION')
   }
 }

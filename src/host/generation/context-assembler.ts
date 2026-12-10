@@ -29,6 +29,7 @@ export async function assembleGenerationContext(
   app: Application,
   input: {
     goal: string
+    role?: 'pm' | 'ui' | 'fe'
     project?: string
     domain?: string
     pinnedCardIds?: string[]
@@ -70,12 +71,13 @@ export async function assembleGenerationContext(
     sections.push(paradigmRes.block)
   }
 
-  // L1: Always-On Professional Design Principles (from GitHub seed + user-toggled guidelines)
-  const alwaysOn = app.designGuidelines.getAlwaysOnPromptBlock()
+  // L1: Always-On Professional Design Principles (role-scoped: visual guidelines do not pollute PM)
+  const alwaysOn = app.designGuidelines.getAlwaysOnPromptBlock(input.role)
   if (alwaysOn.block) {
     sections.push(alwaysOn.block)
   }
-  const alwaysOnDetails = app.designGuidelines.list().filter(g => g.alwaysOn).map(g => ({ id: g.id, title: g.title }))
+  const alwaysOnSet = new Set(alwaysOn.ids)
+  const alwaysOnDetails = app.designGuidelines.list().filter(g => alwaysOnSet.has(g.id)).map(g => ({ id: g.id, title: g.title }))
   const usedCompsAndFx: Array<{ id: string; name: string; kind: 'component' | 'visual-effect' }> = []
 
   // Optional pre-selected creative component variants & frontend visual effects (with real HTML/CSS/JS skeleton)

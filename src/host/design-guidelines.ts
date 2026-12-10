@@ -9,6 +9,7 @@ export interface DesignGuideline {
   title: string
   enTerm?: string
   tags?: string[]
+  roles?: Array<'pm' | 'ui' | 'fe'>
   category: '视觉焦点' | '图标与配图' | '创意组件' | '交互动效' | '排版与色彩' | '可用性与认知' | '移动端体验' | '前沿趋势'
   alwaysOn: boolean
   summary: string
@@ -329,9 +330,14 @@ export class DesignGuidelinesRegistry {
     return { deleted: true }
   }
 
-  /** Build the L1 Always-On Design Principles block injected into every UI / DEMO / PRD generation. */
-  getAlwaysOnPromptBlock(): { ids: string[]; block: string } {
-    const active = this.list().filter(g => g.alwaysOn)
+  /** Build the L1 Always-On Design Principles block filtered by role (visual guidelines default to ui/fe only). */
+  getAlwaysOnPromptBlock(role?: 'pm' | 'ui' | 'fe'): { ids: string[]; block: string } {
+    const active = this.list().filter(g => {
+      if (!g.alwaysOn) return false
+      if (!role) return true
+      const allowed = g.roles && g.roles.length ? g.roles : ['ui', 'fe']
+      return allowed.includes(role)
+    })
     if (!active.length) return { ids: [], block: '' }
     const lines = [
       '【⭐ 常驻专业设计法则（必须严格遵守，拒绝千篇一律模板味）】',

@@ -86,6 +86,8 @@
     clarifyCustom: {}, // qId -> string
     prds: [],
     activePrd: null,
+    pmAuditCollapsed: false,
+    pmAuditPollTimer: null,
 
     // UI (PC 6 / APP 6 + multi-page + section picker + creative components)
     uiSourcePrd: null,
@@ -99,11 +101,11 @@
     uiPickMode: false,
     uiPickedSection: null, // { sectionId, sectionName, componentType }
 
-    // v2.3 / v2.4 Unified Multi-dimensional Assets Catalog & Paradigms
+    // v2.3 / v2.4 / v2.5 Unified Multi-dimensional Assets Catalog & Role-Scoped Skills
     compTypes: [],
     compVariants: [],
     paradigms: [],
-    selectedParadigmId: '',
+    selectedParadigmByRole: { pm: 'pm-rigorous-prd', ui: '', fe: 'fe-interactive-craft' },
     assetKindFilter: 'all',
     assetCategoryFilter: 'all',
     assetTagFilter: '',
@@ -169,6 +171,89 @@
     tick()
     const timer = setInterval(tick, 1000)
     return () => { clearInterval(timer); btn.textContent = oldText; btn.disabled = false }
+  }
+
+  // v2.5 Unified Background Job Watcher (non-blocking submit + live progress + auto-complete + persistent retry card)
+  const activeJobPollers = new Map()
+  function watchBackgroundJob({ panelId, jobId, btn, baseLabel, onDone, onRetry }) {
+    if (activeJobPollers.has(panelId)) {
+      activeJobPollers.get(panelId)()
+      activeJobPollers.delete(panelId)
+    }
+    const panel = $(panelId)
+    const stopBtn = btn ? startTimer(btn, baseLabel || '后台生成中') : () => {}
+    let active = true
+
+    const renderJob = (job) => {
+      if (!panel || !job) return
+      panel.hidden = false
+      panel.classList.toggle('error', job.status === 'failed')
+      panel.replaceChildren()
+      const head = el('div', '', panel, 'job-head')
+      const sec = Math.max(0, Math.floor((Date.now() - (job.startedAt || Date.now())) / 1000))
+      const mm = String(Math.floor(sec / 60)).padStart(2, '0')
+      const ss = String(sec % 60).padStart(2, '0')
+      el('strong', `${job.status === 'failed' ? '❌' : (job.status === 'done' ? '✅' : '⚡')} 后台执行：${job.title}`, head)
+      el('span', `${job.percent || 0}% · ${mm}:${ss}`, head, 'muted')
+      const track = el('div', '', panel, 'job-bar-track')
+      const fill = el('div', '', track, 'job-bar-fill')
+      fill.style.width = `${Math.max(6, job.percent || 0)}%`
+      const list = el('div', '', panel, 'job-items-list')
+      const iconMap = { queued: '🕒', assembling: '🧩', generating: '⚡', screenshotting: '📸', done: '✅', failed: '❌' }
+      for (const it of job.items || []) {
+        const row = el('div', '', list, 'job-item-row ' + (it.status || ''))
+        el('span', `${iconMap[it.status] || '⏳'} ${it.label}`, row)
+        el('span', it.error ? `${it.stageText}：${it.error}` : it.stageText, row, 'muted')
+      }
+      if (job.status === 'failed') {
+        if (onRetry) {
+          const rb = el('button', '🔄 立即重试', head, 'btn sm primary')
+          rb.type = 'button'
+          rb.onclick = () => { panel.hidden = true; onRetry() }
+        }
+        if (job.summary) el('div', job.summary, panel)
+      } else if (job.summary) {
+        el('div', job.summary, panel, 'muted')
+      }
+    }
+
+    if (panel) {
+      panel.hidden = false
+      panel.classList.remove('error')
+      panel.replaceChildren()
+      el('div', '⚡ 已转入后台执行（可自由切换页面或浏览其他项目）…', panel, 'muted')
+    }
+
+    const cleanup = () => {
+      active = false
+      clearInterval(iv)
+      stopBtn()
+      if (activeJobPollers.get(panelId) === cleanup) activeJobPollers.delete(panelId)
+    }
+
+    const poll = async () => {
+      if (!active) return
+      try {
+        const res = await api('studio.v2.jobStatus', { jobId })
+        const job = res?.job
+        if (!active || !job) return
+        renderJob(job)
+        if (job.status === 'done' || job.status === 'partial') {
+          cleanup()
+          if (panel) panel.hidden = true
+          const rec = job.result?.record || (job.artifactId ? await api('studio.v2.get', { id: job.artifactId }).catch(() => null) : null)
+          if (onDone) await onDone(rec, job)
+        } else if (job.status === 'failed') {
+          cleanup()
+          toast(job.summary || '后台生成失败，可点击重试', true)
+        }
+      } catch {}
+    }
+
+    const iv = setInterval(poll, 800)
+    activeJobPollers.set(panelId, cleanup)
+    setTimeout(poll, 220)
+    return cleanup
   }
 
   function appendInline(text, parent) {
@@ -395,6 +480,7 @@
       const nextRound = isFollowUp ? state.clarifyRound + 1 : 1
       const res = await api('studio.v2.clarify', {
         goal, platform: state.platform, pinnedCardIds: state.pinnedCards.map(c => c.id),
+        paradigmId: state.selectedParadigmByRole.pm || undefined,
         previousQA: prevQA, round: nextRound,
       })
       state.clarifyRound = res.round || nextRound
@@ -438,27 +524,38 @@
     const goal = $('pm-goal').value.trim()
     if (!goal) { toast('请先输入产品想法或点一个示例', true); $('pm-goal').focus(); return }
     const btn = withClarify ? $('pm-gen-with-clarify') : $('pm-gen-prd-btn')
-    const stop = startTimer(btn, '正在生成 PRD')
+    const jobId = `job-prd-${Date.now()}`
     try {
       const clarifications = withClarify ? collectClarifications() : undefined
-      const rec = await api('studio.v2.prd', {
+      const ack = await api('studio.v2.prd', {
         goal, platform: state.platform, mode: withClarify ? 'standard' : 'lite',
-        paradigmId: state.selectedParadigmId || undefined,
+        paradigmId: state.selectedParadigmByRole.pm || undefined,
+        jobId, background: true,
         pinnedCardIds: state.pinnedCards.map(c => c.id), clarifications,
       })
-      state.activePrd = rec
-      if (rec.autoCreatedProjectId) {
-        state.project = rec.autoCreatedProjectId
-        await loadProjectsSelect()
-        toast(`✅ PRD 已生成，并自动创建项目「${rec.title}」`)
-      } else {
-        toast('✅ 产品方案已生成')
-      }
-      $('pm-clarify-box').hidden = true
-      await refreshArtifacts()
-      showPmResult()
+      toast('⚡ PRD 已转入后台生成，可自由切换页面')
+      watchBackgroundJob({
+        panelId: 'pm-job-panel',
+        jobId: ack.jobId || jobId,
+        btn,
+        baseLabel: '后台生成 PRD',
+        onRetry: () => runPrd(withClarify),
+        onDone: async (rec) => {
+          if (!rec) return
+          state.activePrd = rec
+          if (rec.autoCreatedProjectId) {
+            state.project = rec.autoCreatedProjectId
+            await loadProjectsSelect()
+            toast(`✅ PRD 已生成，并自动创建项目「${rec.title}」`)
+          } else {
+            toast('✅ 产品方案已生成')
+          }
+          $('pm-clarify-box').hidden = true
+          await refreshArtifacts()
+          showPmResult()
+        },
+      })
     } catch (err) { toast(err.message, true) }
-    finally { stop() }
   }
   $('pm-gen-prd-btn').onclick = () => runPrd(false)
   $('pm-gen-with-clarify').onclick = () => runPrd(true)
@@ -518,6 +615,108 @@
     if (refCount) el('span', `📌 知识库召回 ${refCount} 条`, row, 'chip')
   }
 
+  function renderPmAuditBox(audit) {
+    const box = $('pm-audit-box'); if (!box) return
+    if (!audit) { box.hidden = true; return }
+    box.hidden = false
+    box.replaceChildren()
+    const head = el('div', '', box, 'job-head')
+    el('strong', `🔍 对照「${audit.paradigmName}」质量评分：${audit.score} 分（${(audit.gaps || []).length} 项建议）`, head)
+    const acts = el('div', '', head, 'actions')
+    const applyBtn = el('button', '✨ 一键补全升级 PRD', acts, 'btn sm primary')
+    applyBtn.type = 'button'
+    applyBtn.onclick = () => startPrdAuditBackground(true, audit.gaps)
+    const rerunBtn = el('button', '🔄 重新审查', acts, 'btn sm')
+    rerunBtn.type = 'button'
+    rerunBtn.onclick = () => startPrdAuditBackground(false)
+    const togBtn = el('button', state.pmAuditCollapsed ? '展开建议 ▼' : '收起 ▲', acts, 'btn sm')
+    togBtn.type = 'button'
+    togBtn.onclick = () => {
+      state.pmAuditCollapsed = !state.pmAuditCollapsed
+      renderPmAuditBox(audit)
+    }
+    if (state.pmAuditCollapsed) return
+    el('div', audit.summary, box, 'muted')
+    for (const g of audit.gaps || []) {
+      const item = el('div', '', box, 'audit-gap-item')
+      el('div', `[${g.dimension}] ${g.issue}`, item, `sev-${g.severity || 'medium'}`)
+      if (g.suggestion) el('div', `💡 建议：${g.suggestion}`, item, 'muted')
+    }
+  }
+
+  function pollAuditJob(jobId, prdId, isApply) {
+    clearInterval(state.pmAuditPollTimer)
+    const panel = $('pm-audit-job-panel')
+    const renderProgress = (job) => {
+      if (!panel || !job) return
+      panel.hidden = false
+      panel.classList.toggle('error', job.status === 'failed')
+      panel.replaceChildren()
+      const head = el('div', '', panel, 'job-head')
+      el('strong', `${job.status === 'failed' ? '❌' : (job.status === 'done' ? '✅' : '⚡')} 后台执行：${job.title}`, head)
+      el('span', `${job.percent || 0}%`, head, 'muted')
+      const track = el('div', '', panel, 'job-bar-track')
+      const fill = el('div', '', track, 'job-bar-fill')
+      fill.style.width = `${Math.max(8, job.percent || 0)}%`
+      for (const it of job.items || []) {
+        const row = el('div', '', panel, 'job-item-row ' + (it.status || ''))
+        el('span', it.label, row)
+        el('span', it.error ? `${it.stageText}：${it.error}` : it.stageText, row, 'muted')
+      }
+      if (job.status === 'failed') {
+        const rb = el('button', '🔄 重试', head, 'btn sm primary')
+        rb.type = 'button'; rb.onclick = () => startPrdAuditBackground(isApply)
+      }
+    }
+    if (panel) {
+      panel.hidden = false; panel.classList.remove('error'); panel.replaceChildren()
+      el('div', `⚡ 已转入后台执行：${isApply ? '正在按缺口补全升级 PRD（可自由切换页面）…' : '正在对照 Skill 查漏补缺（可自由切换页面）…'}`, panel, 'muted')
+    }
+    const tick = async () => {
+      try {
+        const res = await api('studio.v2.jobStatus', { jobId })
+        const job = res?.job
+        if (!job) return
+        renderProgress(job)
+        if (job.status === 'done') {
+          clearInterval(state.pmAuditPollTimer); state.pmAuditPollTimer = null
+          if (panel) panel.hidden = true
+          const fresh = await api('studio.v2.get', { id: prdId })
+          if (state.activePrd?.id === prdId) {
+            state.activePrd = fresh
+            state.pmAuditCollapsed = false
+            await refreshArtifacts()
+            showPmResult()
+          }
+          toast(isApply ? `✅ 后台补全完成，PRD 已升级至 v${fresh.currentRevision}` : `✅ 后台审查完成：${job.summary || '已生成查漏补缺建议'}`)
+        } else if (job.status === 'failed') {
+          clearInterval(state.pmAuditPollTimer); state.pmAuditPollTimer = null
+          toast(`后台执行失败：${job.summary || '请重试'}`, true)
+        }
+      } catch {}
+    }
+    state.pmAuditPollTimer = setInterval(tick, 800)
+    setTimeout(tick, 200)
+  }
+
+  async function startPrdAuditBackground(autoApply, existingGaps) {
+    if (!state.activePrd) return
+    const prdId = state.activePrd.id
+    const jobId = `job-audit-${autoApply ? 'patch' : 'check'}-${Date.now()}`
+    try {
+      const res = await api('studio.v2.auditPrd', {
+        id: prdId,
+        paradigmId: state.selectedParadigmByRole.pm || state.activePrd.paradigmId || undefined,
+        autoApply,
+        gaps: existingGaps,
+        jobId,
+        background: true,
+      })
+      toast(autoApply ? '⚡ 已提交后台补全升级任务，可继续浏览或切换页面' : '⚡ 已提交后台查漏补缺任务，可继续浏览或切换页面')
+      pollAuditJob(res.jobId || jobId, prdId, autoApply)
+    } catch (err) { toast(err.message, true) }
+  }
+
   function showPmResult() {
     const prd = state.activePrd; if (!prd) return
     const rev = prd.revisions.at(-1)
@@ -526,8 +725,23 @@
     $('pm-art-title').textContent = prd.title
     $('pm-art-meta').textContent = `${prd.platform === 'mobile' ? '📱 APP 端' : '💻 PC 端'} · v${rev.revision}`
     renderAppliedAssetsBar('pm-applied-bar', rev.appliedAssets || prd.appliedAssets)
+    renderPmAuditBox(rev.audit || null)
     renderPrdPagesCard(prd)
     renderMarkdown(rev.content, $('pm-stage'))
+    // Re-attach if a background audit/patch job is still running for this PRD
+    api('studio.v2.jobStatus', { artifactId: prd.id, kind: 'audit' }).then((r) => {
+      if (r?.job && r.job.status === 'running') pollAuditJob(r.job.jobId, prd.id, r.job.title.includes('补全'))
+    }).catch(() => {})
+  }
+  $('pm-audit-btn').onclick = () => {
+    if (!state.activePrd) return
+    const existingAudit = state.activePrd.revisions.at(-1)?.audit
+    if (existingAudit && state.pmAuditCollapsed) {
+      state.pmAuditCollapsed = false
+      renderPmAuditBox(existingAudit)
+      return
+    }
+    startPrdAuditBackground(false)
   }
   $('pm-back-input').onclick = () => { $('pm-result-view').hidden = true; $('pm-input-view').hidden = false }
   $('pm-download-btn').onclick = () => {
@@ -586,11 +800,21 @@
   }
 
   function renderParadigmSelect() {
-    const sel = $('ui-paradigm-select')
-    if (sel) {
-      sel.replaceChildren(new Option('自动匹配（仅应用常驻规范）', ''))
-      for (const p of state.paradigms) sel.add(new Option(`🧭 ${p.name}${p.enTerm ? ` (${p.enTerm})` : ''}`, p.id))
-      sel.value = state.selectedParadigmId
+    const fill = (selId, role, emptyLabel) => {
+      const sel = $(selId); if (!sel) return
+      sel.replaceChildren(new Option(emptyLabel, ''))
+      const list = (state.paradigms || []).filter(p => (p.role || 'all') === role || (p.role || 'all') === 'all')
+      for (const p of list) sel.add(new Option(`🧭 ${p.name}${p.enTerm ? ` (${p.enTerm})` : ''}`, p.id))
+      const cur = state.selectedParadigmByRole[role] || ''
+      if (cur && list.some(p => p.id === cur)) sel.value = cur
+      else { sel.value = ''; state.selectedParadigmByRole[role] = '' }
+    }
+    fill('pm-paradigm-select', 'pm', '不使用产品 Skill（自由模式）')
+    fill('ui-paradigm-select', 'ui', '自动匹配（仅应用常驻视觉规范）')
+    fill('fe-paradigm-select', 'fe', '自动匹配（默认交互工程规范）')
+    const pmPara = state.paradigms.find(p => p.id === state.selectedParadigmByRole.pm)
+    if ($('pm-paradigm-hint')) {
+      $('pm-paradigm-hint').textContent = pmPara ? `当前生效：${pmPara.summary}` : ''
     }
     renderMountedAssetsSummary()
   }
@@ -598,22 +822,31 @@
   function renderMountedAssetsSummary() {
     const bar = $('ui-mounted-assets-bar'); if (!bar) return
     bar.replaceChildren()
-    const para = state.paradigms.find(p => p.id === state.selectedParadigmId)
-    el('span', para ? `🧭 范式：${para.name}` : '🧭 范式：未指定', bar, 'chip' + (para ? ' active' : ''))
+    const para = state.paradigms.find(p => p.id === state.selectedParadigmByRole.ui)
+    el('span', para ? `🧭 视觉范式：${para.name}` : '🧭 视觉范式：未指定', bar, 'chip' + (para ? ' active' : ''))
     const alwaysCount = (state.guidelines || []).filter(g => g.alwaysOn).length
     el('span', `⭐ 常驻规范：${alwaysCount} 条`, bar, 'chip')
     el('span', `🧩 已搭配组件/特效：${state.selectedPrepickComponents.length} 个`, bar, 'chip' + (state.selectedPrepickComponents.length ? ' active' : ''))
     if (state.pinnedCards.length) el('span', `📌 固定灵感：${state.pinnedCards.length} 条`, bar, 'chip active')
   }
 
+  $('pm-paradigm-select').onchange = () => {
+    state.selectedParadigmByRole.pm = $('pm-paradigm-select').value
+    renderParadigmSelect()
+  }
   $('ui-paradigm-select').onchange = () => {
-    state.selectedParadigmId = $('ui-paradigm-select').value
+    state.selectedParadigmByRole.ui = $('ui-paradigm-select').value
     renderMountedAssetsSummary()
   }
-  $('ui-jump-paradigms').onclick = () => {
-    state.assetKindFilter = 'paradigm'
-    state.assetCategoryFilter = 'all'
-    setView('library')
+  $('fe-paradigm-select').onchange = () => {
+    state.selectedParadigmByRole.fe = $('fe-paradigm-select').value
+  }
+  for (const jumpId of ['pm-jump-paradigms', 'ui-jump-paradigms', 'fe-jump-paradigms']) {
+    $(jumpId).onclick = () => {
+      state.assetKindFilter = 'paradigm'
+      state.assetCategoryFilter = 'all'
+      setView('library')
+    }
   }
 
   function fillSwapSelects() {
@@ -694,31 +927,46 @@
     finally { stop() }
   })
 
-  $('ui-gen-btn').onclick = async () => {
+  async function runUiGeneration() {
     const sourcePrdId = state.uiSourcePrd?.id
     const goal = $('ui-goal').value.trim() || undefined
     if (!sourcePrdId && !goal) { toast('请先输入想设计的页面，或从产品经理阶段带入方案', true); return }
-    const stop = startTimer($('ui-gen-btn'), `并行生成 ${state.selectedUiStyles.length} 套设计稿`)
+    const jobId = `job-ui-${Date.now()}`
     try {
-      const rec = await api('studio.v2.uiDesign', {
+      const ack = await api('studio.v2.uiDesign', {
         sourcePrdId, goal, platform: state.platform,
         designSystemIds: state.selectedUiStyles,
         componentVariantIds: state.selectedPrepickComponents,
-        paradigmId: state.selectedParadigmId || undefined,
+        paradigmId: state.selectedParadigmByRole.ui || undefined,
+        jobId, background: true,
         pinnedCardIds: state.pinnedCards.map(c => c.id),
       })
-      state.activeUi = rec
-      state.activeUiVariantId = rec.finalizedVariantId || rec.revisions.at(-1)?.variants?.[0]?.id
-      state.activeUiPageId = null
-      if (rec.autoCreatedProjectId) {
-        state.project = rec.autoCreatedProjectId
-        await loadProjectsSelect()
-        toast(`✅ 视觉稿已生成，并自动创建项目「${rec.title}」`)
-      } else toast('✅ 主页面视觉设计稿已生成')
-      await refreshArtifacts(); showUiResult()
+      toast(`⚡ 已转入后台并行生成 ${state.selectedUiStyles.length} 套设计稿，可自由切换页面`)
+      watchBackgroundJob({
+        panelId: 'ui-job-panel',
+        jobId: ack.jobId || jobId,
+        btn: $('ui-gen-btn'),
+        baseLabel: `后台并行生成 ${state.selectedUiStyles.length} 套`,
+        onRetry: runUiGeneration,
+        onDone: async (rec) => {
+          if (!rec) return
+          state.activeUi = rec
+          state.activeUiVariantId = rec.finalizedVariantId || rec.revisions.at(-1)?.variants?.[0]?.id
+          state.activeUiPageId = null
+          const failedCount = rec.revisions.at(-1)?.failedVariants?.length || 0
+          if (failedCount) {
+            toast(`⚠️ 已成功生成 ${rec.revisions.at(-1)?.variants?.length || 0} 套，另有 ${failedCount} 套失败（可在顶部一键重试）`, true)
+          } else if (rec.autoCreatedProjectId) {
+            state.project = rec.autoCreatedProjectId
+            await loadProjectsSelect()
+            toast(`✅ 视觉稿已生成，并自动创建项目「${rec.title}」`)
+          } else toast('✅ 主页面视觉设计稿已生成')
+          await refreshArtifacts(); showUiResult()
+        },
+      })
     } catch (err) { toast(err.message, true) }
-    finally { stop() }
   }
+  $('ui-gen-btn').onclick = runUiGeneration
 
   function clearUiPickedSection() {
     state.uiPickedSection = null
@@ -748,6 +996,59 @@
     $('ui-result-view').hidden = false
     clearUiPickedSection()
     renderAppliedAssetsBar('ui-applied-bar', rev.appliedAssets || ui.appliedAssets)
+
+    // Render failed variants / failed pages retry bar if any partial failure occurred
+    const failBar = $('ui-failed-bar')
+    const failedVars = rev.failedVariants || []
+    const failedPgs = rev.failedPages || []
+    if (failedVars.length || failedPgs.length) {
+      failBar.hidden = false; failBar.replaceChildren()
+      const msg = el('span', `⚠️ 部分生成失败：${[...failedVars.map(f => `${f.designSystemName}(${f.error})`), ...failedPgs.map(p => `${p.name}(${p.error})`)].join('；')}`, failBar)
+      msg.style.flex = '1'
+      const acts = el('div', '', failBar, 'actions')
+      for (const fv of failedVars) {
+        const b = el('button', `🔄 重试 ${fv.designSystemName.split('·')[0].trim()}`, acts, 'btn sm primary')
+        b.type = 'button'
+        b.onclick = async () => {
+          const jobId = `job-retry-v-${Date.now()}`
+          try {
+            const ack = await api('studio.v2.retryUiVariant', { id: ui.id, designSystemId: fv.designSystemId, jobId, background: true })
+            watchBackgroundJob({
+              panelId: 'ui-pages-job-panel',
+              jobId: ack.jobId || jobId,
+              btn: b,
+              baseLabel: '后台重试中',
+              onDone: async (rec) => {
+                if (rec) state.activeUi = rec
+                await refreshArtifacts(); showUiResult(); toast(`✅ 已补齐方案「${fv.designSystemName}」`)
+              },
+            })
+          } catch (err) { toast(err.message, true) }
+        }
+      }
+      if (failedPgs.length) {
+        const b = el('button', `🔄 仅重试失败的 ${failedPgs.length} 页`, acts, 'btn sm primary')
+        b.type = 'button'
+        b.onclick = async () => {
+          const jobId = `job-retry-p-${Date.now()}`
+          try {
+            const ack = await api('studio.v2.generatePages', { id: ui.id, pageIds: failedPgs.map(p => p.pageId), concurrency: 2, jobId, background: true })
+            watchBackgroundJob({
+              panelId: 'ui-pages-job-panel',
+              jobId: ack.jobId || jobId,
+              btn: b,
+              baseLabel: '后台重试中',
+              onDone: async (rec) => {
+                if (rec) state.activeUi = rec
+                await refreshArtifacts(); showUiResult(); toast('✅ 失败页面已重试完成')
+              },
+            })
+          } catch (err) { toast(err.message, true) }
+        }
+      }
+    } else {
+      failBar.hidden = true
+    }
 
     // Variant comparison tabs
     const vTabs = $('ui-variant-tabs'); vTabs.replaceChildren()
@@ -792,16 +1093,26 @@
 
   $('ui-gen-rest-pages').onclick = async () => {
     if (!state.activeUi) return
-    const stop = startTimer($('ui-gen-rest-pages'), '并行生成其余页面')
+    const jobId = `job-pages-${Date.now()}`
     try {
       if (!state.activeUi.finalizedVariantId && state.activeUiVariantId) {
         state.activeUi = await api('studio.v2.finalizeUi', { id: state.activeUi.id, variantId: state.activeUiVariantId })
       }
-      state.activeUi = await api('studio.v2.generatePages', { id: state.activeUi.id, concurrency: 2 })
-      await refreshArtifacts(); showUiResult()
-      toast('✅ 其余全部页面已并行生成，点击顶部页面标签即可逐页查看和单独修改！')
+      const ack = await api('studio.v2.generatePages', { id: state.activeUi.id, concurrency: 2, jobId, background: true })
+      toast('⚡ 其余页面已转入后台并行生成，可自由切换页面')
+      watchBackgroundJob({
+        panelId: 'ui-pages-job-panel',
+        jobId: ack.jobId || jobId,
+        btn: $('ui-gen-rest-pages'),
+        baseLabel: '后台并行生成其余页',
+        onDone: async (rec) => {
+          if (rec) state.activeUi = rec
+          await refreshArtifacts(); showUiResult()
+          const fp = state.activeUi.revisions.at(-1)?.failedPages?.length || 0
+          toast(fp ? `⚠️ 部分页面已完成，另有 ${fp} 页失败（已保留成功页面，可一键重试失败页）` : '✅ 其余全部页面已并行生成，点击顶部页面标签即可逐页查看和单独修改！', Boolean(fp))
+        },
+      })
     } catch (err) { toast(err.message, true) }
-    finally { stop() }
   }
 
   async function applyUiComponentSwap(componentVariantId) {
@@ -909,28 +1220,40 @@
   }
   $('fe-clear-links').onclick = () => { state.feSourceUi = null; state.feSourcePrd = null; syncFeLinkedBanner() }
 
-  $('fe-gen-btn').onclick = async () => {
+  async function runFeGeneration() {
     const notes = $('fe-notes').value.trim()
     if (!state.feSourceUi && !state.feSourcePrd && !notes) { toast('请先输入想开发的交互需求，或从 UI 定稿交接', true); return }
-    const stop = startTimer($('fe-gen-btn'), '生成交互 DEMO')
+    const jobId = `job-fe-${Date.now()}`
     try {
-      const rec = await api('studio.v2.prototype', {
+      const ack = await api('studio.v2.prototype', {
         sourceUiDesignId: state.feSourceUi?.id,
         sourceVariantId: state.feSourceUi?.finalizedVariantId || undefined,
         sourcePrdId: state.feSourcePrd?.id,
         platform: state.platform,
-        paradigmId: state.selectedParadigmId || undefined,
+        paradigmId: state.selectedParadigmByRole.fe || undefined,
+        jobId, background: true,
         goal: (!state.feSourceUi && !state.feSourcePrd) ? notes : undefined,
         interactionNotes: (state.feSourceUi || state.feSourcePrd) ? notes : undefined,
         pinnedCardIds: state.pinnedCards.map(c => c.id),
       })
-      state.activeProto = rec
-      state.feTab = 'preview'
-      if (rec.autoCreatedProjectId) { state.project = rec.autoCreatedProjectId; await loadProjectsSelect() }
-      await refreshArtifacts(); showFeResult(); toast('✅ 可交互 DEMO 已生成')
+      toast('⚡ 前端交互原型已转入后台生成，可自由切换页面')
+      watchBackgroundJob({
+        panelId: 'fe-job-panel',
+        jobId: ack.jobId || jobId,
+        btn: $('fe-gen-btn'),
+        baseLabel: '后台生成 DEMO',
+        onRetry: runFeGeneration,
+        onDone: async (rec) => {
+          if (!rec) return
+          state.activeProto = rec
+          state.feTab = 'preview'
+          if (rec.autoCreatedProjectId) { state.project = rec.autoCreatedProjectId; await loadProjectsSelect() }
+          await refreshArtifacts(); showFeResult(); toast('✅ 可交互 DEMO 已生成')
+        },
+      })
     } catch (err) { toast(err.message, true) }
-    finally { stop() }
   }
+  $('fe-gen-btn').onclick = runFeGeneration
 
   function clearFePickedSection() {
     state.fePickedSection = null
@@ -1250,8 +1573,8 @@
         'component-variant': '🧩 组件变种',
         'composite-component': '🧱 组合组件',
         'visual-effect': '✨ 视觉效果',
-        guideline: '💡 设计规范与灵感',
-        paradigm: '🧭 设计范式 / Skill',
+        guideline: '💡 设计规范',
+        paradigm: '🧭 设计范式',
       }
       document.querySelectorAll('[data-asset-kind]').forEach(btn => {
         const k = btn.dataset.assetKind
@@ -1327,13 +1650,16 @@
             catch (err) { toast(err.message, true) }
           }
         } else if (item.kind === 'paradigm') {
-          const isMounted = state.selectedParadigmId === item.id
-          const mBtn = el('button', isMounted ? '✓ 已设为本次范式' : '🧭 设为本次范式', foot, isMounted ? 'btn sm primary' : 'btn sm')
+          const rawPara = state.paradigms.find(p => p.id === item.id)
+          const roleKey = ['pm', 'ui', 'fe'].includes(rawPara?.role) ? rawPara.role : 'ui'
+          const isMounted = state.selectedParadigmByRole[roleKey] === item.id
+          const roleNames = { pm: '产品设计', ui: 'UI 设计', fe: '前端开发' }
+          const mBtn = el('button', isMounted ? `✓ 已挂载到${roleNames[roleKey]}` : `🧭 挂载到${roleNames[roleKey]}`, foot, isMounted ? 'btn sm primary' : 'btn sm')
           mBtn.type = 'button'
           mBtn.onclick = () => {
-            state.selectedParadigmId = isMounted ? '' : item.id
+            state.selectedParadigmByRole[roleKey] = isMounted ? '' : item.id
             renderParadigmSelect(); loadUnifiedAssets()
-            toast(isMounted ? `已取消挂载范式「${item.name}」` : `✅ 已将「${item.name}」设为本次创作最高优先级范式 (L0)`)
+            toast(isMounted ? `已取消挂载「${item.name}」` : `✅ 已将「${item.name}」挂载到 ${roleNames[roleKey]} (L0 最高优先级)`)
           }
         } else if (item.kind === 'component-variant' || item.kind === 'composite-component' || item.kind === 'visual-effect') {
           const picked = state.selectedPrepickComponents.includes(item.id)
@@ -1379,7 +1705,12 @@
     document.querySelectorAll('[data-comp-theme]').forEach(x => x.classList.toggle('active', x === b))
     loadUnifiedAssets()
   }))
-  $('toggle-comp-add').onclick = () => { $('comp-add-form').hidden = !$('comp-add-form').hidden }
+  function closeMoreMenu() { const m = $('assets-more-menu'); if (m) m.open = false }
+  document.addEventListener('click', (e) => {
+    const m = $('assets-more-menu')
+    if (m?.open && !m.contains(e.target)) m.open = false
+  })
+  $('toggle-comp-add').onclick = () => { closeMoreMenu(); $('comp-add-form').hidden = !$('comp-add-form').hidden }
   $('comp-add-cancel').onclick = () => { $('comp-add-form').hidden = true }
   $('comp-add-form').addEventListener('submit', async (e) => {
     e.preventDefault()
@@ -1395,7 +1726,7 @@
     } catch (err) { toast(err.message, true) }
   })
 
-  $('toggle-gh-discover').onclick = () => { $('gh-discover-box').hidden = !$('gh-discover-box').hidden }
+  $('toggle-gh-discover').onclick = () => { closeMoreMenu(); $('gh-discover-box').hidden = !$('gh-discover-box').hidden }
   $('gh-discover-close').onclick = () => { $('gh-discover-box').hidden = true }
   $('gh-search-btn').onclick = async () => {
     const stop = startTimer($('gh-search-btn'), '搜索中')
@@ -1494,8 +1825,20 @@
   }
 
   // v2.4 Design Paradigm / Skill Import Drawer
-  $('toggle-paradigm-add').onclick = () => { $('paradigm-add-drawer').hidden = !$('paradigm-add-drawer').hidden }
+  $('toggle-paradigm-add').onclick = () => { closeMoreMenu(); $('paradigm-add-drawer').hidden = !$('paradigm-add-drawer').hidden }
   $('paradigm-add-close').onclick = () => { $('paradigm-add-drawer').hidden = true }
+  $('paradigm-gh-import-btn').onclick = async () => {
+    const url = $('paradigm-gh-url').value.trim()
+    if (!url) { toast('请先粘贴 GitHub 仓库或 SKILL.md 链接', true); return }
+    const stop = startTimer($('paradigm-gh-import-btn'), '导入中')
+    try {
+      const saved = await api('studio.paradigms.importGithub', { url, role: $('paradigm-gh-role').value })
+      $('paradigm-gh-url').value = ''
+      await loadDesignSystems(); await loadUnifiedAssets()
+      toast(`✅ 已从 GitHub 导入 Skill「${saved.name}」`)
+    } catch (err) { toast(err.message, true) }
+    finally { stop() }
+  }
   $('paradigm-scan-btn').onclick = async () => {
     const stop = startTimer($('paradigm-scan-btn'), '扫描中')
     try {
@@ -1506,13 +1849,13 @@
       for (const c of items) {
         const row = el('div', '', box, 'backup-row')
         const info = el('div', '', row)
-        el('strong', c.name, info)
+        el('strong', `${c.name} [${(c.suggestedRole || 'all').toUpperCase()}]`, info)
         el('div', `${c.description || c.path}`, info, 'muted')
         const btn = el('button', '✨ 导入为范式', row, 'btn sm primary')
         btn.type = 'button'
         btn.onclick = async () => {
           try {
-            await api('studio.paradigms.save', { name: c.name, summary: c.description, skillBody: c.preview, source: { kind: 'skill-md', path: c.path } })
+            await api('studio.paradigms.save', { role: c.suggestedRole || 'all', name: c.name, summary: c.description, skillBody: c.preview, source: { kind: 'local-skill', path: c.path } })
             await loadDesignSystems(); await loadUnifiedAssets()
             toast(`✅ 已导入范式「${c.name}」`)
           } catch (err) { toast(err.message, true) }
@@ -1535,6 +1878,7 @@
     e.preventDefault()
     try {
       await api('studio.paradigms.save', {
+        role: $('paradigm-role').value || 'pm',
         name: $('paradigm-name').value.trim(),
         enTerm: $('paradigm-enterm').value.trim() || undefined,
         summary: $('paradigm-summary').value.trim() || undefined,
@@ -1777,5 +2121,21 @@
     catch (err) { $('probe-summary').textContent = '⚠️ ' + err.message }
   }))
 
-  loadProjectsSelect(); loadDesignSystems(); refreshArtifacts()
+  async function reattachRunningJobs() {
+    const specs = [
+      { kind: 'prd', panelId: 'pm-job-panel', btn: $('pm-gen-prd-btn'), label: '后台生成 PRD', onDone: async (rec) => { if (!rec) return; state.activePrd = rec; await loadProjectsSelect(); await refreshArtifacts(); showPmResult(); toast('✅ 后台 PRD 已生成') } },
+      { kind: 'ui-design', panelId: 'ui-job-panel', btn: $('ui-gen-btn'), label: '后台生成 UI 稿', onDone: async (rec) => { if (!rec) return; state.activeUi = rec; state.activeUiVariantId = rec.finalizedVariantId || rec.revisions.at(-1)?.variants?.[0]?.id; await refreshArtifacts(); showUiResult(); toast('✅ 后台 UI 设计稿已生成') } },
+      { kind: 'prototype', panelId: 'fe-job-panel', btn: $('fe-gen-btn'), label: '后台生成 DEMO', onDone: async (rec) => { if (!rec) return; state.activeProto = rec; state.feTab = 'preview'; await refreshArtifacts(); showFeResult(); toast('✅ 后台交互 DEMO 已生成') } },
+    ]
+    for (const s of specs) {
+      try {
+        const res = await api('studio.v2.jobStatus', { kind: s.kind })
+        if (res?.job && res.job.status === 'running') {
+          watchBackgroundJob({ panelId: s.panelId, jobId: res.job.jobId, btn: s.btn, baseLabel: s.label, onDone: s.onDone })
+        }
+      } catch {}
+    }
+  }
+
+  loadProjectsSelect(); loadDesignSystems(); refreshArtifacts(); reattachRunningJobs()
 })()

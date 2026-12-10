@@ -224,21 +224,26 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 
 /* Controls */
 input, select, textarea {
-  width: 100%; padding: 8px 11px; border: 1px solid var(--border-strong); border-radius: 8px;
+  width: 100%; padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px;
   background: var(--surface-soft); color: var(--text); font: 13.5px/1.5 var(--font);
+  transition: border-color 0.15s;
 }
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
 label { display: grid; gap: 4px; font-size: 12px; color: var(--text-muted); }
 
 .btn {
-  border: 1px solid var(--border-strong); background: var(--surface-soft); color: var(--text);
-  padding: 7px 14px; border-radius: 8px; font: 13px var(--font); font-weight: 500;
+  border: 1px solid var(--border); background: var(--surface-soft); color: var(--text);
+  padding: 7px 14px; border-radius: 8px; font: 13px/1 var(--font); font-weight: 500;
   cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  white-space: nowrap; transition: border-color 0.15s, background 0.15s, color 0.15s;
 }
-.btn:hover { border-color: var(--accent); color: var(--accent); }
-.btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-.btn.primary:hover { opacity: 0.92; color: var(--on-accent); }
+.btn:hover { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); }
+.btn.ghost-outline { background: transparent; border-color: transparent; color: var(--text-muted); }
+.btn.ghost-outline:hover { background: var(--surface-soft); border-color: var(--border); color: var(--text); }
+.btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
+.btn.primary:hover { opacity: 0.92; background: var(--accent); color: var(--on-accent); }
 .btn.active-toggle { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.btn.sm { padding: 5px 11px; font-size: 12px; }
+.btn.sm { height: 32px; padding: 0 12px; font-size: 12.5px; }
 .btn.lg { padding: 11px 28px; font-size: 14.5px; font-weight: 600; border-radius: 10px; }
 .btn.full { width: 100%; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -296,8 +301,36 @@ label { display: grid; gap: 4px; font-size: 12px; color: var(--text-muted); }
 .draft-row > div { flex: 1; min-width: 0; }
 .ws-select { max-width: 176px; padding-right: 24px; text-overflow: ellipsis; }
 
-/* v2.3 Unified Assets Catalog & Detail Modal */
-.assets-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+/* v2.3 / v2.4 Unified Assets Catalog, Clean Header & Action Dropdown */
+.assets-page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 14px; flex-wrap: nowrap; }
+.assets-head-title { min-width: 0; flex: 1; }
+.assets-title-row { display: flex; align-items: center; gap: 8px; }
+.assets-title-row h1 { margin: 0; font-size: 20px; line-height: 1.25; }
+.assets-head-title p { margin: 4px 0 0; font-size: 12.5px; }
+.assets-head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.action-menu { position: relative; }
+.action-menu summary { list-style: none; user-select: none; }
+.action-menu summary::-webkit-details-marker { display: none; }
+.action-menu[open] summary { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); }
+.action-menu-pop {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 60;
+  min-width: 196px; padding: 5px; border-radius: 10px;
+  background: var(--surface); border: 1px solid var(--border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.action-menu-item {
+  width: 100%; border: 0; background: transparent; color: var(--text);
+  padding: 8px 10px; border-radius: 7px; font: 12.5px var(--font); font-weight: 500;
+  text-align: left; cursor: pointer; display: flex; align-items: center; gap: 8px; white-space: nowrap;
+}
+.action-menu-item:hover { background: var(--accent-soft); color: var(--accent); }
+.assets-toolbar { display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px; }
+.assets-kind-strip { width: 100%; overflow-x: auto; justify-content: flex-start; padding: 4px; }
+.assets-kind-strip .seg-btn { height: 30px; padding: 0 12px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; flex-shrink: 0; }
+.assets-search-row { display: flex; align-items: center; gap: 10px; width: 100%; }
+.assets-search-row input[type="search"] { flex: 1; height: 36px; padding: 0 12px; }
+.assets-search-row .seg-btn { height: 30px; padding: 0 11px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .assets-filters-bar { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; padding: 10px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); }
 .asset-svg-stage { width: 100%; height: 185px; padding: 10px; background: var(--surface-soft); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .asset-svg-stage svg { max-width: 100%; max-height: 100%; height: auto; display: block; border-radius: 8px; }
@@ -336,6 +369,27 @@ label { display: grid; gap: 4px; font-size: 12px; color: var(--text-muted); }
 .danger-btn { color: #ef4444 !important; border-color: rgba(239,68,68,.4) !important; }
 .danger-btn:hover { background: rgba(239,68,68,.1) !important; }
 .backup-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-soft); font-size: 12.5px; flex-wrap: wrap; }
+
+/* v2.5 Role Skill Strips, PRD Audit Card, Real-time Job Progress & Retry Bar */
+.role-skill-strip { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); flex-wrap: wrap; }
+.role-skill-label { display: inline; font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; }
+.role-skill-select { flex: 1; min-width: 220px; height: 32px; padding: 0 10px; font-size: 12.5px; }
+.job-progress-panel { margin-top: 8px; padding: 12px 14px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }
+.job-progress-panel.compact { margin: 0; border-radius: 0; border-left: 0; border-right: 0; border-top: 0; }
+.job-progress-panel.error { border-color: rgba(239,68,68,.55); background: rgba(239,68,68,.06); }
+.job-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.job-bar-track { width: 100%; height: 6px; border-radius: 999px; background: var(--surface-soft); overflow: hidden; }
+.job-bar-fill { height: 100%; background: var(--accent); border-radius: 999px; transition: width 0.35s ease; }
+.job-items-list { display: flex; flex-direction: column; gap: 5px; }
+.job-item-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 7px; background: var(--surface-soft); font-size: 12px; }
+.job-item-row.failed { color: #f87171; border: 1px solid rgba(239,68,68,.3); }
+.job-item-row.done { color: var(--accent); }
+.failed-retry-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 14px; background: rgba(245,158,11,.1); border-bottom: 1px solid rgba(245,158,11,.35); font-size: 12.5px; }
+.audit-card { padding: 14px 16px; border-radius: 10px; background: var(--surface); border: 1px solid var(--accent-border); display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; font-size: 13px; }
+.audit-gap-item { padding: 8px 10px; border-radius: 8px; background: var(--surface-soft); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; }
+.sev-high { color: #f87171; font-weight: 600; }
+.sev-medium { color: #fbbf24; font-weight: 600; }
+.sev-low { color: var(--text-muted); font-weight: 600; }
 
 @media (max-width: 900px) {
   .style-grid-3, .projects-layout, .draft-card-v24 { grid-template-columns: 1fr; }

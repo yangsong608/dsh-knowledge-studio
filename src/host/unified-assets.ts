@@ -197,14 +197,21 @@ function guidelineToUnified(g: DesignGuideline): UnifiedAsset {
 }
 
 function paradigmToUnified(p: DesignParadigm): UnifiedAsset {
+  const roleLabel: Record<string, string> = {
+    pm: '产品设计 (PM)',
+    ui: '视觉范式 (UI)',
+    fe: '前端工程 (FE)',
+    all: '通用范式',
+  }
+  const cat = roleLabel[p.role || 'all'] || p.category
   return {
     id: p.id,
     kind: 'paradigm',
     kindLabel: KIND_LABELS.paradigm,
     name: p.name,
     enTerm: p.enTerm,
-    category: p.category,
-    tags: [...new Set(['Skill', '设计范式', ...(p.tags || [])])],
+    category: cat,
+    tags: [...new Set(['Skill', cat, ...(p.tags || [])])],
     platform: 'all',
     summary: p.summary,
     principles: p.skillBody.split('\n').map(l => l.trim()).filter(Boolean).slice(0, 6),

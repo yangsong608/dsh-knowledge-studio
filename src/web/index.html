@@ -58,6 +58,14 @@
             </div>
           </div>
 
+          <!-- 产品设计 Skill 挂载条 -->
+          <div class="role-skill-strip">
+            <label for="pm-paradigm-select" class="role-skill-label">🧭 产品设计 Skill：</label>
+            <select id="pm-paradigm-select" class="role-skill-select"></select>
+            <button type="button" class="btn-link" id="pm-jump-paradigms">管理/导入 →</button>
+          </div>
+          <div id="pm-paradigm-hint" class="muted" style="font-size:12px;margin:-8px 0 2px;text-align:center;"></div>
+
           <div class="prompt-box">
             <textarea id="pm-goal" rows="4" placeholder="例如：做一个给运营同事用的「活动优惠券管理」系统，包含优惠券列表、新建满减券、核销统计与权限说明…"></textarea>
             <div class="prompt-bar">
@@ -71,6 +79,8 @@
               </div>
             </div>
           </div>
+
+          <div id="pm-job-panel" class="job-progress-panel" hidden></div>
 
           <div class="example-row">
             <span class="muted">试试示例：</span>
@@ -108,12 +118,15 @@
             <span id="pm-art-meta" class="muted"></span>
           </div>
           <div class="result-right">
+            <button type="button" class="btn sm" id="pm-audit-btn">🔍 按 Skill 查漏补缺</button>
             <button type="button" class="btn sm" id="pm-download-btn">⬇️ 导出文档</button>
             <button type="button" class="btn sm primary" id="pm-handoff-ui">🎨 交给 UI 设计 →</button>
           </div>
         </div>
         <div class="result-body doc-container">
           <div id="pm-applied-bar" class="applied-assets-bar" hidden></div>
+          <div id="pm-audit-job-panel" class="job-progress-panel compact" hidden></div>
+          <div id="pm-audit-box" class="audit-card" hidden></div>
           <!-- 自动提取的多页面清单与跳转图 -->
           <div id="pm-pages-card" class="pages-summary-card" hidden>
             <div class="pages-card-head">
@@ -195,6 +208,7 @@
           <div class="center-cta">
             <button type="button" class="btn primary lg" id="ui-gen-btn">🎨 生成主页面视觉比稿</button>
           </div>
+          <div id="ui-job-panel" class="job-progress-panel" hidden></div>
 
           <div id="ui-history-bar" class="history-strip" hidden>
             <span class="muted">继续之前：</span>
@@ -223,6 +237,8 @@
         </div>
         <div id="ui-rationale-bar" class="rationale-strip"></div>
         <div id="ui-applied-bar" class="applied-assets-bar" hidden></div>
+        <div id="ui-failed-bar" class="failed-retry-bar" hidden></div>
+        <div id="ui-pages-job-panel" class="job-progress-panel compact" hidden></div>
         <!-- 选中组件区域后的快捷替换栏 + 活体可视化组件抽屉 -->
         <div id="ui-section-bar" class="section-edit-bar" hidden>
           <span id="ui-section-label">🎯 已选中区域：</span>
@@ -262,6 +278,12 @@
             <button type="button" class="btn-link" id="fe-clear-links">改为独立开发</button>
           </div>
 
+          <div class="role-skill-strip">
+            <label for="fe-paradigm-select" class="role-skill-label">🧭 前端工程 Skill：</label>
+            <select id="fe-paradigm-select" class="role-skill-select"></select>
+            <button type="button" class="btn-link" id="fe-jump-paradigms">管理/导入 →</button>
+          </div>
+
           <div class="prompt-box compact">
             <textarea id="fe-notes" rows="3" placeholder="（选填）补充交互细节，如「点击列表行跳转详情页、新建弹出抽屉并校验表单」；若未绑定上游设计稿，直接写需求…"></textarea>
           </div>
@@ -269,6 +291,7 @@
           <div class="center-cta">
             <button type="button" class="btn primary lg" id="fe-gen-btn">💻 生成可交互 DEMO</button>
           </div>
+          <div id="fe-job-panel" class="job-progress-panel" hidden></div>
 
           <div id="fe-history-bar" class="history-strip" hidden>
             <span class="muted">继续之前：</span>
@@ -338,17 +361,25 @@
     <!-- ==================== 公共：统一多维资产库（清单 · 分类 · 标签 · 活体示例） ==================== -->
     <section class="view-page" data-panel="library" hidden>
       <div class="narrow-page wide-assets">
-        <div class="page-head">
-          <div>
-            <h1>📚 资产库 <span id="assets-total-pill" class="chip" style="margin-left:6px;"></span></h1>
-            <p class="muted">统一模型管理主流 UI 主题、组件变种、组合式组件、前沿视觉效果（含专有名词）与专业设计规范，全部带图文/活体示例。</p>
+        <div class="page-head assets-page-head">
+          <div class="assets-head-title">
+            <div class="assets-title-row">
+              <h1>📚 资产库</h1>
+              <span id="assets-total-pill" class="chip"></span>
+            </div>
+            <p class="muted">统一模型管理主流 UI 主题、组件变种、组合组件、前沿视觉效果、设计规范与范式 Skill，全部带图文/活体示例。</p>
           </div>
-          <div class="actions">
-            <button type="button" class="btn sm" id="lib-back-pm">← 返回创作</button>
-            <button type="button" class="btn sm" id="toggle-assets-admin">🛠️ 资产管理</button>
-            <button type="button" class="btn sm" id="toggle-paradigm-add">🧭 导入范式/Skill</button>
-            <button type="button" class="btn sm" id="toggle-gh-discover">🔍 搜 GitHub 规范</button>
-            <button type="button" class="btn sm" id="toggle-comp-add">+ 新增组件</button>
+          <div class="assets-head-actions">
+            <button type="button" class="btn sm ghost-outline" id="lib-back-pm">← 返回创作</button>
+            <button type="button" class="btn sm" id="toggle-assets-admin">🛠️ 管理</button>
+            <details class="action-menu" id="assets-more-menu">
+              <summary class="btn sm">＋ 导入 / 新增 ▾</summary>
+              <div class="action-menu-pop">
+                <button type="button" class="action-menu-item" id="toggle-paradigm-add">🧭 导入设计范式 / Skill</button>
+                <button type="button" class="action-menu-item" id="toggle-gh-discover">🔍 搜索 GitHub 设计规范</button>
+                <button type="button" class="action-menu-item" id="toggle-comp-add">🧩 手动新增融合组件</button>
+              </div>
+            </details>
             <button type="button" class="btn sm primary" id="toggle-add-material">+ 采集素材</button>
           </div>
         </div>
@@ -440,13 +471,31 @@
             </label>
             <span class="muted" style="font-size:12px;">支持 ~/.gemini、~/.claude、工作区 skills/ 等目录的只读扫描</span>
           </div>
+          <div class="actions" style="flex-wrap:wrap;gap:8px;">
+            <input id="paradigm-gh-url" type="url" placeholder="粘贴 GitHub 仓库或 SKILL.md 链接（如 https://github.com/phuryn/pm-skills/...）" style="flex:1;min-width:260px;">
+            <select id="paradigm-gh-role" style="width:140px;">
+              <option value="pm">产品设计 (PM)</option>
+              <option value="ui">视觉范式 (UI)</option>
+              <option value="fe">前端工程 (FE)</option>
+              <option value="all">通用</option>
+            </select>
+            <button type="button" class="btn sm primary" id="paradigm-gh-import-btn">🔗 从 GitHub 导入</button>
+          </div>
           <div id="paradigm-scan-list" class="form-stack"></div>
           <form id="paradigm-manual-form" class="form-stack" style="border-top:1px solid var(--border);padding-top:10px;">
             <div class="row-2">
-              <input id="paradigm-name" type="text" required placeholder="范式名称，如：Editorial Craft 杂志工艺">
-              <input id="paradigm-enterm" type="text" placeholder="英文专有名词（选填，如：Editorial Craft）">
+              <input id="paradigm-name" type="text" required placeholder="范式名称，如：严谨产品规格与边界控制">
+              <select id="paradigm-role">
+                <option value="pm">归属角色：产品设计 (PM)</option>
+                <option value="ui">归属角色：视觉范式 (UI)</option>
+                <option value="fe">归属角色：前端工程 (FE)</option>
+                <option value="all">归属角色：通用 (全角色)</option>
+              </select>
             </div>
-            <input id="paradigm-summary" type="text" placeholder="一句话说明适用场景与视觉纪律（选填）">
+            <div class="row-2">
+              <input id="paradigm-enterm" type="text" placeholder="英文专有名词（选填，如：Rigorous PRD）">
+              <input id="paradigm-summary" type="text" placeholder="一句话说明适用场景与核心方法论（选填）">
+            </div>
             <textarea id="paradigm-body" rows="4" required placeholder="粘贴 Skill / 设计范式 Markdown 正文（配色、排版、动效、反模式约束等）…"></textarea>
             <div class="actions"><button type="submit" class="btn sm primary">💾 保存为设计范式</button></div>
           </form>
@@ -478,18 +527,18 @@
 
         <!-- 统一资产维度导航 + 搜索 + 浅色/暗黑试色 -->
         <div class="assets-toolbar">
-          <div id="asset-kind-tabs" class="seg-group" role="tablist">
+          <div id="asset-kind-tabs" class="seg-group assets-kind-strip" role="tablist">
             <button type="button" class="seg-btn active" data-asset-kind="all">全部</button>
             <button type="button" class="seg-btn" data-asset-kind="theme">🎨 UI 主题</button>
             <button type="button" class="seg-btn" data-asset-kind="component-variant">🧩 组件变种</button>
             <button type="button" class="seg-btn" data-asset-kind="composite-component">🧱 组合组件</button>
             <button type="button" class="seg-btn" data-asset-kind="visual-effect">✨ 视觉效果</button>
-            <button type="button" class="seg-btn" data-asset-kind="guideline">💡 设计规范与灵感</button>
-            <button type="button" class="seg-btn" data-asset-kind="paradigm">🧭 设计范式 / Skill</button>
+            <button type="button" class="seg-btn" data-asset-kind="guideline">💡 设计规范</button>
+            <button type="button" class="seg-btn" data-asset-kind="paradigm">🧭 设计范式</button>
           </div>
-          <div class="actions">
-            <input id="asset-search-input" type="search" placeholder="搜中文名 / 专有名词 (如 Liquid Glass / Bento / Border Beam) / 标签…" style="min-width:260px;">
-            <div class="seg-group">
+          <div class="assets-search-row">
+            <input id="asset-search-input" type="search" placeholder="搜中文名 / 专有名词 (如 Liquid Glass / Bento / Border Beam) / 标签…">
+            <div class="seg-group" style="flex-shrink:0;">
               <button type="button" class="seg-btn active" data-comp-theme="light">☀️ 浅色</button>
               <button type="button" class="seg-btn" data-comp-theme="dark">🌙 暗黑</button>
             </div>
