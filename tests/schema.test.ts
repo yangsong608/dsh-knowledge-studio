@@ -29,7 +29,7 @@ test('oversized Markdown is rejected before it can enter the write journal', () 
   card.contentHash = contentHash(card)
   assert.throws(() => formatCard(card), { code: 'INVALID_CARD' })
 })
-test('ordinary card bodies stay within the agreed 400-character injection boundary',()=>{
- const card={...draft({body:'字'.repeat(401)}),revision:1,updated:'2026-11-26',contentHash:''};card.contentHash=contentHash(card)
+test('ordinary card bodies stay within the v2 16000-character boundary',()=>{
+ const card={...draft({body:'字'.repeat(16001)}),revision:1,updated:'2026-12-09',contentHash:''};card.contentHash=contentHash(card)
  assert.throws(()=>formatCard(card),{code:'CARD_BODY_TOO_LONG'})
 })

@@ -29,7 +29,7 @@
   "scripts": {
     "test": "node --test --test-concurrency=1 --test-timeout=120000 tests/*.test.ts tests/*.test.mjs",
     "typecheck": "tsc --noEmit",
-    "build": "node scripts/clean.mjs && tsdown",
+    "build": "node scripts/clean.mjs && tsdown && node -e \"const fs=require('fs');fs.cpSync('src/web','lib/web',{recursive:true})\"",
     "verify:package": "node scripts/verify-package.mjs",
     "check": "pnpm test && pnpm typecheck && pnpm build && pnpm verify:package && pnpm verify:packed",
     "probe": "node scripts/probe-host.ts",

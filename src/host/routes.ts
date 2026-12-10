@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {themePreview} from './theme-preview.ts'
 import {componentPatterns} from './components.ts'
 import {componentVariant} from './component-visuals.ts'
@@ -10,6 +13,28 @@ import { managementHTML, managementCSS, managementScript } from './ui.ts'
 import { fail } from '../shared/errors.ts'
 import { toRef } from './workflow.ts'
 import { workbenchHTML, workbenchCSS, workbenchScript } from './workbench.ts'
+
+const CURRENT_DIR = dirname(fileURLToPath(import.meta.url))
+function readWebAsset(filename: string): string | undefined {
+  const candidates = [
+    join(CURRENT_DIR, '../web', filename),
+    join(CURRENT_DIR, 'web', filename),
+    join(CURRENT_DIR, '../../src/web', filename),
+    join(CURRENT_DIR, '../../lib/web', filename),
+  ]
+  for (const p of candidates) {
+    if (existsSync(p)) return readFileSync(p, 'utf8')
+  }
+  return undefined
+}
+
+const SECTION_PICKER_SCRIPT = `<script data-ks-picker="1">(()=>{let on=false,ov=null,lbl=null;function ensure(){if(!ov){ov=document.createElement('div');ov.style.cssText='position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #2563eb;background:rgba(37,99,235,0.12);border-radius:6px;display:none;transition:all 80ms';lbl=document.createElement('span');lbl.style.cssText='position:absolute;top:-24px;left:0;background:#2563eb;color:#fff;font:12px/1.2 system-ui,sans-serif;padding:3px 8px;border-radius:4px;white-space:nowrap';ov.appendChild(lbl);document.body.appendChild(ov)}}function findSec(el){while(el&&el!==document.body){if(el.dataset&&el.dataset.section)return el;el=el.parentElement}return null}window.addEventListener('message',e=>{if(e.data&&e.data.type==='ks-select-mode'){on=!!e.data.enabled;ensure();if(!on)ov.style.display='none'}});document.addEventListener('mousemove',e=>{if(!on)return;ensure();const sec=findSec(e.target);if(!sec){ov.style.display='none';return}const r=sec.getBoundingClientRect();ov.style.display='block';ov.style.left=r.left+'px';ov.style.top=r.top+'px';ov.style.width=r.width+'px';ov.style.height=r.height+'px';lbl.textContent=sec.dataset.sectionName||sec.dataset.section},true);document.addEventListener('click',e=>{if(!on)return;const sec=findSec(e.target);if(!sec)return;e.preventDefault();e.stopPropagation();parent.postMessage({type:'ks-section-picked',sectionId:sec.dataset.section,sectionName:sec.dataset.sectionName||sec.dataset.section,componentType:sec.dataset.componentType||''},'*')},true)})();</script>`
+
+function injectSectionPicker(html: string): string {
+  if (html.includes('data-ks-picker="1"')) return html
+  if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${SECTION_PICKER_SCRIPT}\n</body>`)
+  return html + '\n' + SECTION_PICKER_SCRIPT
+}
 
 function send(res: ServerResponse, status: number, body: string, type: string): void {
   res.writeHead(status, {
@@ -169,14 +194,70 @@ export function managementRoute(status: Capabilities, app?: Application) {
         } catch {send(res,404,'{"code":"COMPONENT_UNAVAILABLE"}','application/json')}
         return
       }
+      if(app&&path==='/kb-app/v2-screenshot') {
+        try {
+          if(req.headers['sec-fetch-site']==='cross-site')fail('ORIGIN_DENIED')
+          const q=new URL(req.url!,'http://localhost').searchParams
+          const buffer=app.generatorV2.getScreenshot(q.get('id')!,Number(q.get('revision')||1),q.get('file')!,q.get('variant')||undefined)
+          res.writeHead(200,{'content-type':'image/png','content-length':buffer.length,'cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; sandbox"});res.end(buffer)
+        } catch {send(res,404,'{"code":"SCREENSHOT_UNAVAILABLE"}','application/json')}
+        return
+      }
+      if(app&&path==='/kb-app/v2-draft-preview') {
+        try {
+          if(req.headers['sec-fetch-site']==='cross-site')fail('ORIGIN_DENIED')
+          const q=new URL(req.url!,'http://localhost').searchParams
+          const html=app.assetClassifier.renderDraftPreviewHtml(q.get('id')!, q.get('theme')==='light'?'light':'dark')
+          res.writeHead(200,{'content-type':'text/html; charset=utf-8','content-length':Buffer.byteLength(html),'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms"})
+          res.end(html)
+        } catch {send(res,404,'{"code":"DRAFT_PREVIEW_UNAVAILABLE"}','application/json')}
+        return
+      }
+      if(app&&path==='/kb-app/v2-component-preview') {
+        try {
+          if(req.headers['sec-fetch-site']==='cross-site')fail('ORIGIN_DENIED')
+          const q=new URL(req.url!,'http://localhost').searchParams
+          const targetId=q.get('id')!, theme=q.get('theme')||'light'
+          const html=app.visualEffects.get(targetId)
+            ? app.visualEffects.renderPreviewHtml(targetId, theme)
+            : app.componentLibrary.renderPreviewHtml(targetId, theme)
+          if(!html)fail('NOT_FOUND')
+          res.writeHead(200,{'content-type':'text/html; charset=utf-8','content-length':Buffer.byteLength(html),'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms"})
+          res.end(html)
+        } catch {send(res,404,'{"code":"COMPONENT_PREVIEW_UNAVAILABLE"}','application/json')}
+        return
+      }
+      if(app&&path==='/kb-app/v2-artifact-html') {
+        try {
+          if(req.headers['sec-fetch-site']==='cross-site')fail('ORIGIN_DENIED')
+          const q=new URL(req.url!,'http://localhost').searchParams
+          const record=app.generatorV2.get(q.get('id')!)
+          const revNum=q.get('revision')?Number(q.get('revision')):record.currentRevision
+          const rev=record.revisions.find(r=>r.revision===revNum)
+          if(!rev||!['prototype','ui-design'].includes(record.kind))fail('NOT_FOUND')
+          const pageId=q.get('page')||undefined
+          const variantId=q.get('variant')||record.finalizedVariantId||undefined
+          const rawHtml=(pageId&&rev.pageDrafts?.[pageId]?.html)
+            ||(record.kind==='ui-design'?(rev.variants?.find(v=>v.id===variantId)??rev.variants?.[0])?.html:rev.content)
+          if(!rawHtml)fail('NOT_FOUND')
+          const html=injectSectionPicker(rawHtml)
+          res.writeHead(200,{'content-type':'text/html; charset=utf-8','content-length':Buffer.byteLength(html),'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms"})
+          res.end(html)
+        } catch {send(res,404,'{"code":"PROTOTYPE_UNAVAILABLE"}','application/json')}
+        return
+      }
+      if(app&&path==='/kb-app/flowchart.js'){const js=readWebAsset('flowchart.js');if(js){send(res,200,js,'application/javascript');return}}
+      if(app&&path==='/kb-app/v2.css'){const css=readWebAsset('styles.css');if(css){send(res,200,css,'text/css');return}}
+      if(app&&path==='/kb-app/v2.js'){const js=readWebAsset('app.js');if(js){send(res,200,js,'application/javascript');return}}
       if(app&&path==='/kb-app/workbench.js'){send(res,200,workbenchScript,'application/javascript');return}
       if(app&&path==='/kb-app/workbench.css'){send(res,200,workbenchCSS,'text/css');return}
       if (app && path === '/kb-app/app.js') { send(res, 200, managementScript, 'application/javascript'); return }
       if (app && path === '/kb-app/app.css') { send(res, 200, managementCSS, 'text/css'); return }
-      if (!['/kb-app','/kb-app/','/kb-app/legacy','/kb-app/ingest','/kb-app/knowledge','/kb-app/design','/kb-app/components','/kb-app/projects'].includes(path)) { send(res, 404, '{"code":"NOT_FOUND"}', 'application/json'); return }
+      if (!['/kb-app','/kb-app/','/kb-app/v1','/kb-app/legacy','/kb-app/ingest','/kb-app/knowledge','/kb-app/design','/kb-app/components','/kb-app/projects'].includes(path)) { send(res, 404, '{"code":"NOT_FOUND"}', 'application/json'); return }
       if (app) {
-        res.setHeader('content-security-policy', "default-src 'none'; script-src 'self'; media-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-src 'self' http://127.0.0.1:*; frame-ancestors 'self'; base-uri 'none'; form-action 'self'")
-        const body = path==='/kb-app/legacy'?managementHTML(session):workbenchHTML(session)
+        res.setHeader('content-security-policy', "default-src 'none'; script-src 'self'; media-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self' http://127.0.0.1:*; frame-ancestors 'self'; base-uri 'none'; form-action 'self'")
+        const v2Html = readWebAsset('index.html')?.replace('__STUDIO_SESSION__', session)
+        const body = path==='/kb-app/legacy'?managementHTML(session):(path==='/kb-app/v1'||!v2Html)?workbenchHTML(session):v2Html
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' }); res.end(body); return
       }
       send(res, 200, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>设计知识工作台 · 接入状态</title>

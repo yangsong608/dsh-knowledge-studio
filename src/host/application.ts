@@ -3,6 +3,17 @@ import {outputEvidence} from './evidence-context.ts'
 import {ownWorkspace} from './workspace-owner.ts'
 import {StudioSettings} from './settings.ts'
 import {ConfiguredAgent} from './configured-agent.ts'
+import {ModelRouter} from './providers/model-router.ts'
+import {VideoPipelineV2} from './media/video-pipeline.ts'
+import {DesignSystemRegistry} from './design-systems.ts'
+import {ComponentLibrary} from './component-library-v2.ts'
+import {VisualEffectsRegistry} from './visual-effects.ts'
+import {DesignParadigmsRegistry} from './design-paradigms.ts'
+import {AssetManager} from './asset-manager.ts'
+import {UnifiedAssetCatalog} from './unified-assets.ts'
+import {DesignGuidelinesRegistry} from './design-guidelines.ts'
+import {AssetClassifier} from './media/asset-classifier.ts'
+import {StudioGeneratorV2} from './generation/studio-generator.ts'
 import {VideoKnowledge} from './video-knowledge.ts'
 import type {AgentRunner} from './agent.ts'
 import {Drama} from './drama.ts'
@@ -38,7 +49,18 @@ export class Application {
   readonly settings: StudioSettings
   readonly videoKnowledge: VideoKnowledge
   readonly designLibrary: DesignLibrary
+  readonly designSystems: DesignSystemRegistry
+  readonly componentLibrary: ComponentLibrary
+  readonly visualEffects: VisualEffectsRegistry
+  readonly designParadigms: DesignParadigmsRegistry
+  readonly assetManager: AssetManager
+  readonly assetsCatalog: UnifiedAssetCatalog
+  readonly designGuidelines: DesignGuidelinesRegistry
+  readonly assetClassifier: AssetClassifier
+  readonly videoPipelineV2: VideoPipelineV2
+  readonly generatorV2: StudioGeneratorV2
   readonly agent: AgentRunner
+  readonly router: ModelRouter
   readonly runtimeWarnings: string[] = []
   private readonly watchers: FSWatcher[] = []
   private rebuildTimer?: ReturnType<typeof setTimeout>
@@ -52,6 +74,13 @@ export class Application {
     this.settings = new StudioSettings(this,options.settingsOptions)
     const agent = options.agent ?? new ConfiguredAgent(root,this.settings,options.agentOptions??{})
     this.agent=agent
+    this.router = new ModelRouter({
+      getProviders: () => this.settings.snapshot().providers,
+      getDshLlm: options.getDshLlm,
+      getDshDefaultModel: options.getDshDefaultModel,
+      dispatchFallback: agent,
+      fetcher: options.fetcher,
+    })
     this.reviewer = new IsolatedReviewer(root,agent)
     this.flow = new Workflow(this.kb,{...options,semantic:options.semantic??(async(input:any)=>{
       const spec=input.specSnapshot??this.kb.assets.read('spec',input.specRef,input.projectId),artifact=input.artifactSnapshot??this.kb.assets.read('artifact',input.artifactRef,input.projectId)
@@ -74,6 +103,16 @@ export class Application {
     this.revisions = new Revisions(this,agent)
     this.drama = new Drama(this,agent,options.dramaOptions)
     this.videoKnowledge = new VideoKnowledge(this,agent,this.settings,options.videoKnowledgeOptions)
+    this.designSystems = new DesignSystemRegistry(this)
+    this.componentLibrary = new ComponentLibrary(this)
+    this.visualEffects = new VisualEffectsRegistry(this)
+    this.designParadigms = new DesignParadigmsRegistry(this)
+    this.designGuidelines = new DesignGuidelinesRegistry(this)
+    this.assetManager = new AssetManager(this)
+    this.assetsCatalog = new UnifiedAssetCatalog(this)
+    this.assetClassifier = new AssetClassifier(this)
+    this.videoPipelineV2 = new VideoPipelineV2(this, options.mediaDownloader)
+    this.generatorV2 = new StudioGeneratorV2(this)
     if(options.autoRebuild!==false)for(const [path,kind] of [[this.kb.layout.path('kb/cards'),'cards'],[this.kb.layout.path('kb/matrices'),'matrix'],[this.kb.layout.projectRoot,'projects']]) {
       mkdirSync(path!,{recursive:true,mode:0o700})
       try { const watcher=watch(path!,{recursive:true,persistent:false},(_event,file)=>{
@@ -188,6 +227,61 @@ export class Application {
   async studio(action:string,args:any,project?:string):Promise<any> {
     if(this.closed)fail('APPLICATION_CLOSED')
     if(action==='studio.settings.probe'){const config=this.settings.snapshot();const result=await this.agent.run('只输出严格JSON：{"status":"ready"}。不要调用工具。',{kind:'analysis'});let ok=false;try{ok=JSON.parse(result.text.trim().replace(/^```(?:json)?\s*\n/,'').replace(/\n```$/,'')).status==='ready'}catch{};return{ok,model:config.text.byKind.analysis??config.text.model,settingsRevision:config.revision,taskId:result.taskId}}
+    if(action==='studio.settings.probeSlot'){return this.router.probeSlot(args.slot ?? 'text')}
+    if(action==='studio.knowledge.hybridQuery'){return this.kb.index.hybridQuery({...args, project, provider: this.router.embeddingProvider()})}
+    if(action==='studio.knowledge.reindexEmbeddings'){return this.kb.index.reindexEmbeddings(this.router.embeddingProvider())}
+    if(action==='studio.video.analyzeV2'){return this.videoPipelineV2.analyze(args, project)}
+    if(action.startsWith('studio.designSystems.')){return this.designSystems.call(action, args, project)}
+    if(action==='studio.video.devices'){
+      const devices = await this.videoPipelineV2.downloader.android.listDevices()
+      return { devices }
+    }
+    if(action==='studio.projects.delete'){
+      const id = String(args.id ?? '').trim()
+      if (!id) fail('INVALID_ARGUMENTS', { message: '缺少要删除的项目 ID。' })
+      const p = this.flow.assets.current('project', id)
+      const userIntentRef = this.flow.intent(id, 'delete', { projectRef: toRef(p) })
+      const deleted = this.flow.project('delete', { id, expectedRevision: p.revision, userIntentRef })
+      if (this.selectedProject === id) this.activateProject(undefined)
+      return { deleted: true, id, status: deleted.status }
+    }
+    if(action==='studio.projects.overview'){
+      const projects = this.flow.assets.list('project').filter((p: any) => p.status !== 'deleted')
+      const allArtifacts = this.generatorV2.listAll()
+      const items = projects.map((p: any) => {
+        const linked = allArtifacts.filter(a => a.projectId === p.id)
+        const prds = linked.filter(a => a.kind === 'prd')
+        const uiDesigns = linked.filter(a => a.kind === 'ui-design')
+        const prototypes = linked.filter(a => a.kind === 'prototype')
+        const pages = uiDesigns[0]?.pages ?? prds[0]?.pages ?? []
+        const transitions = uiDesigns[0]?.transitions ?? prds[0]?.transitions ?? []
+        const cardsCount = this.kb.store.list(p.id).cards.filter((c: any) => c.scope === 'project' && c.projectId === p.id).length
+        return {
+          id: p.id,
+          positioning: p.positioning || p.id,
+          audience: p.audience || '',
+          platform: p.constraints?.platform === 'mobile' ? 'mobile' : 'web',
+          status: p.status || 'active',
+          updated: p.updated || '',
+          prds,
+          uiDesigns,
+          prototypes,
+          pages,
+          transitions,
+          cardsCount,
+        }
+      })
+      const unassigned = allArtifacts.filter(a => !a.projectId)
+      return { selectedProject: this.selectedProject ?? null, projects: items, unassigned }
+    }
+    if(action.startsWith('studio.assetsCatalog.'))return this.assetsCatalog.call(action,args,project)
+    if(action.startsWith('studio.assetsAdmin.'))return this.assetManager.call(action,args)
+    if(action.startsWith('studio.visualEffects.'))return this.visualEffects.call(action,args)
+    if(action.startsWith('studio.paradigms.'))return this.designParadigms.call(action,args)
+    if(action.startsWith('studio.componentsV2.'))return this.componentLibrary.call(action,args)
+    if(action.startsWith('studio.guidelines.'))return this.designGuidelines.call(action,args)
+    if(action.startsWith('studio.assets.'))return this.assetClassifier.call(action,args,project)
+    if(action.startsWith('studio.v2.')){return this.generatorV2.call(action, args, project)}
     if(action.startsWith('studio.settings.'))return this.settings.call(action,args)
     if(action.startsWith('studio.revisions.'))return this.revisions.call(action,args,project)
     if(['studio.task','studio.cancel','studio.retry'].includes(action)&&String(args.id).startsWith('revisionjob-'))return this.revisions.call('studio.revisions.'+(action==='studio.task'?'get':action.slice(7)),args,project)
@@ -275,6 +369,7 @@ export function envelope(action: (requestId: string) => Promise<any>): Promise<a
     return { requestId, ok: true, data, ledger, warnings: data?.warnings ?? [] }
   }).catch(e => {
     const code = e instanceof StudioError ? e.code : 'OPERATION_FAILED'
-    return { requestId, ok: false, error: { code, message: code, ...(e instanceof StudioError && e.details ? { details: e.details } : {}), retryable: ['OBJECT_BUSY', 'JOB_BUSY', 'RECOVERY_REQUIRED'].includes(code) }, ledger: [], warnings: [] }
+    const details = e instanceof StudioError && e.details ? e.details : (e instanceof Error && e.message && e.message !== code ? { message: e.message } : undefined)
+    return { requestId, ok: false, error: { code, message: code, ...(details ? { details } : {}), retryable: ['OBJECT_BUSY', 'JOB_BUSY', 'RECOVERY_REQUIRED'].includes(code) }, ledger: [], warnings: [] }
   })
 }

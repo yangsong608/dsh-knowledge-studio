@@ -37,7 +37,7 @@ export class Workflow {
     const id = safeId(input.id ?? input.project ?? input.ref?.id)
     if (action === 'create') {
       sanitize(JSON.stringify(input))
-      if (!input.positioning?.trim() || !input.audience?.trim() || !['desktop','video'].includes(input.constraints?.platform)) fail('PROJECT_CONTEXT_REQUIRED')
+      if (!input.positioning?.trim() || !input.audience?.trim() || !['desktop','mobile','video'].includes(input.constraints?.platform)) fail('PROJECT_CONTEXT_REQUIRED')
       const project = this.assets.save('project', { ...input, id, status: 'active', refs: input.refs ?? [], decisions: [], hypotheses: input.hypotheses ?? [], assets: [] }, 0, input.operationId)
       for (const dir of ['cards', 'design', 'ui', 'demo', 'docs', 'canvas', 'verification']) mkdirSync(this.kb.layout.path(join('projects', id, dir)), { recursive: true, mode: 0o700 })
       return project

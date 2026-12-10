@@ -27,7 +27,7 @@ try {
  assert.equal(JSON.parse(result.content[0].text).error.code,'INVALID_REF')
  const page=await fetch(ctx.webServer.getOrigin()+'/kb-app');assert.equal(page.status,200)
  const html=await page.text()
- assert.ok(html.includes('id="design-library"')&&html.includes('data-view="components"'),'native host serves the theme and component workbench')
+ assert.ok(html.includes('data-view="role-pm"')&&html.includes('data-view="role-ui"')&&html.includes('data-view="role-fe"'),'native host serves the v2 three-role workbench')
  await fork.dispose()
  assert.equal(ctx.tools.schemas().filter(t=>t.name.startsWith('kb_')).length,0)
  assert.equal((await fetch(ctx.webServer.getOrigin()+'/kb-app')).status,404)

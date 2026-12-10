@@ -59,6 +59,28 @@ export async function fetchPublicDocument(raw:string,options:Transport={}):Promi
   return{url:url.href,body:r.body,type}
  }fail('SOURCE_REDIRECT_LIMIT')
 }
+/** Lightweight zero-browser HTML article extractor that preserves headings and <pre><code> snippets. */
+export function extractStructuredArticle(html: string): { title: string; markdown: string; codeBlocks: Array<{ lang: string; code: string }> } {
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
+  const title = (titleMatch?.[1] ?? '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+  const codeBlocks: Array<{ lang: string; code: string }> = []
+  let cleaned = html
+    .replace(/<(script|style|noscript|svg|nav|footer)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<pre[^>]*>\s*<code(?:[^>]*class=["'][^"']*language-([a-z0-9_-]+)[^"']*["'])?[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi, (_m, lang, code) => {
+      const decoded = String(code ?? '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim()
+      const idx = codeBlocks.length
+      if (decoded) codeBlocks.push({ lang: String(lang || 'html'), code: decoded.slice(0, 4000) })
+      return `\n\`\`\`${lang || ''}\n${decoded.slice(0, 3000)}\n\`\`\`\n`
+    })
+    .replace(/<h([1-3])[^>]*>([\s\S]*?)<\/h\1>/gi, (_m, lv, txt) => `\n${'#'.repeat(Number(lv))} ${String(txt).replace(/<[^>]+>/g, '').trim()}\n`)
+    .replace(/<(p|li|div|section|article|br)[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return { title, markdown: cleaned.slice(0, 14000), codeBlocks }
+}
+
 export async function extractDocument(html:string):Promise<{title:string;text:string}>{
  const executablePath=process.env.STUDIO_CHROME_PATH??(existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':undefined)
  const browser=await chromium.launch({headless:true,executablePath})

@@ -6,8 +6,9 @@ import { contentHash, validateRef } from '../shared/schema.ts'
 import type { CardStore } from './store.ts'
 import { within } from './paths.ts'
 import { tokenize, TOKENIZER_VERSION } from './tokenize.ts'
+import { LocalHashEmbeddingProvider, cosineSimilarity, encodeVector, decodeVector, type EmbeddingProvider } from './providers/model-router.ts'
 
-export interface SearchOptions { timezone?: string; tokenCost?: (text:string)=>number; budgetMethod?: string }
+export interface SearchOptions { timezone?: string; tokenCost?: (text:string)=>number; budgetMethod?: string; embeddingProvider?: EmbeddingProvider }
 export class SearchIndex {
   readonly db: DatabaseSync
   private readonly documents = new Map<string, any>()
@@ -17,6 +18,8 @@ export class SearchIndex {
   readonly store: CardStore
   private matrices: any[] = []
   private reviews: {card:any;tokens:Set<string>}[] = []
+  private readonly localEmbedder = new LocalHashEmbeddingProvider(256)
+  private readonly vectors = new Map<string, Float32Array>()
   readonly timezone: string; readonly budgetMethod: string; private readonly tokenCost: (text:string)=>number
   constructor(root: string, store: CardStore, options: SearchOptions = {}) {
     this.timezone=options.timezone??Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -24,7 +27,7 @@ export class SearchIndex {
     this.tokenCost=options.tokenCost??(text=>Math.ceil(text.length/2));this.budgetMethod=options.budgetMethod??'estimated_characters'
     this.store = store
     this.db = new DatabaseSync(this.store.layout.path('kb/index.db'))
-    this.db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS cards(rowid INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,scope TEXT NOT NULL,project_id TEXT,status TEXT,domain TEXT,level TEXT,document_json TEXT NOT NULL); CREATE VIRTUAL TABLE IF NOT EXISTS cards_fts USING fts5(title,intent,body,tokenize='unicode61'); CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT); CREATE VIRTUAL TABLE IF NOT EXISTS matrices_fts USING fts5(asset_key UNINDEXED,title,intent,body,tokenize='unicode61');`)
+    this.db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS cards(rowid INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,scope TEXT NOT NULL,project_id TEXT,status TEXT,domain TEXT,level TEXT,document_json TEXT NOT NULL); CREATE VIRTUAL TABLE IF NOT EXISTS cards_fts USING fts5(title,intent,body,tokenize='unicode61'); CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT); CREATE VIRTUAL TABLE IF NOT EXISTS matrices_fts USING fts5(asset_key UNINDEXED,title,intent,body,tokenize='unicode61'); CREATE TABLE IF NOT EXISTS card_embeddings(card_id TEXT PRIMARY KEY,model TEXT NOT NULL,dims INTEGER NOT NULL,vector BLOB NOT NULL,content_hash TEXT NOT NULL);`)
     this.rebuild()
   }
   rebuild(force = true) {
@@ -47,11 +50,18 @@ export class SearchIndex {
       const insert = this.db.prepare('INSERT INTO cards(id,scope,project_id,status,domain,level,document_json) VALUES(?,?,?,?,?,?,?)')
       const fts = this.db.prepare('INSERT INTO cards_fts(rowid,title,intent,body) VALUES(?,?,?,?)')
       this.documents.clear()
+      this.vectors.clear()
+      const upsertVec = this.db.prepare('INSERT OR REPLACE INTO card_embeddings(card_id,model,dims,vector,content_hash) VALUES(?,?,?,?,?)')
       this.reviews = result.cards.map(card => ({card,tokens:new Set(tokenize(card.title+' '+card.intent))}))
       for (const card of result.cards) {
         this.documents.set(JSON.stringify(card), card)
         const row = insert.run(card.id, card.scope, card.projectId ?? null, String(card.status), card.domain, String(card.level), JSON.stringify(card))
-        fts.run(row.lastInsertRowid, tokenize(card.title + ' ' + (Array.isArray(card.aliases) ? card.aliases : []).join(' ')).join(' '), tokenize(card.intent).join(' '), tokenize(card.body).join(' '))
+        const tagsText = Array.isArray(card.tags) ? card.tags.join(' ') : ''
+        fts.run(row.lastInsertRowid, tokenize(card.title + ' ' + (Array.isArray(card.aliases) ? card.aliases : []).join(' ') + ' ' + tagsText).join(' '), tokenize(card.intent).join(' '), tokenize(card.body).join(' '))
+        const vecText = `${card.title} ${tagsText} ${card.intent} ${card.body.slice(0, 2000)}`
+        const vec = this.syncLocalEmbed(vecText)
+        this.vectors.set(card.id, vec)
+        upsertVec.run(card.id, 'local-hash', vec.length, encodeVector(vec), card.contentHash)
       }
       this.matrices = matrices
       const insertMatrix = this.db.prepare('INSERT INTO matrices_fts(asset_key,title,intent,body) VALUES(?,?,?,?)')
@@ -60,6 +70,102 @@ export class SearchIndex {
       this.db.exec('COMMIT'); this.fingerprint = fingerprint; this.stamp = stamp
     } catch (e) { this.db.exec('ROLLBACK'); throw e }
     return { cards: result.cards.length, diagnostics: this.diagnostics }
+  }
+  private syncLocalEmbed(text: string): Float32Array {
+    const dims = this.localEmbedder.dimensions
+    const vec = new Float32Array(dims)
+    const clean = text.toLowerCase().replace(/\s+/g, ' ').trim()
+    if (!clean) return vec
+    const features: string[] = []
+    for (const w of clean.match(/[a-z0-9_/-]{2,}/g) ?? []) features.push(`w:${w}`)
+    const cjk = clean.match(/[\u4e00-\u9fff]/g) ?? []
+    for (let i = 0; i < cjk.length; i++) {
+      features.push(`c1:${cjk[i]}`)
+      if (i + 1 < cjk.length) features.push(`c2:${cjk[i]}${cjk[i + 1]}`)
+    }
+    for (const f of features) {
+      let h = 0x811c9dc5
+      for (let i = 0; i < f.length; i++) { h ^= f.charCodeAt(i); h = Math.imul(h, 0x01000193) }
+      const u = h >>> 0
+      const idx = u % dims
+      vec[idx] = (vec[idx] ?? 0) + ((u & 1) === 0 ? 1 : -1)
+    }
+    let norm = 0
+    for (let i = 0; i < dims; i++) norm += vec[i]! * vec[i]!
+    norm = Math.sqrt(norm)
+    if (norm > 0) for (let i = 0; i < dims; i++) vec[i] = vec[i]! / norm
+    return vec
+  }
+  async reindexEmbeddings(provider: EmbeddingProvider): Promise<{ updated: number; model: string }> {
+    this.rebuild(false)
+    const upsert = this.db.prepare('INSERT OR REPLACE INTO card_embeddings(card_id,model,dims,vector,content_hash) VALUES(?,?,?,?,?)')
+    let updated = 0
+    for (const card of this.documents.values()) {
+      const tagsText = Array.isArray(card.tags) ? card.tags.join(' ') : ''
+      const vec = await provider.embed(`${card.title} ${tagsText} ${card.intent} ${card.body.slice(0, 2000)}`)
+      this.vectors.set(card.id, vec)
+      upsert.run(card.id, provider.name, vec.length, encodeVector(vec), card.contentHash)
+      updated++
+    }
+    return { updated, model: provider.name }
+  }
+  async hybridQuery(input: { intent: string; project?: string; domain?: string; k?: number; budget?: number; pinnedRefIds?: string[]; provider?: EmbeddingProvider; refs?: any[]; constraints?: Record<string, unknown> }) {
+    this.rebuild(false)
+    const k = Math.min(Math.max(Number(input.k ?? 8), 1), 20)
+    const budget = Math.max(Number(input.budget ?? 12000), 1000)
+    const qText = (input.intent ?? '').trim()
+    const pinnedSet = new Set(input.pinnedRefIds ?? [])
+    const allCards = [...this.documents.values()].filter(c => (c.scope === 'global' || c.projectId === input.project) && ['active', 'conflict'].includes(c.status) && (!input.domain || c.domain === input.domain))
+    const ftsRanks = new Map<string, number>()
+    const tokens = tokenize(qText)
+    if (tokens.length > 0) {
+      const match = tokens.map(t => '"' + t.replaceAll('"', '""') + '"').join(' OR ')
+      const rows = this.db.prepare(`SELECT c.id, bm25(cards_fts,1,1,1) AS rank FROM cards_fts JOIN cards c ON c.rowid=cards_fts.rowid WHERE cards_fts MATCH ? AND (c.scope='global' OR c.project_id=?) ORDER BY rank`).all(match, input.project ?? null)
+      rows.forEach((row: any, idx: number) => ftsRanks.set(String(row.id), idx + 1))
+    }
+    const qVec = input.provider ? await input.provider.embed(qText) : this.syncLocalEmbed(qText)
+    const vecScores: Array<{ id: string; sim: number }> = []
+    for (const card of allCards) {
+      let cVec = this.vectors.get(card.id)
+      if (!cVec) {
+        const row = this.db.prepare('SELECT vector FROM card_embeddings WHERE card_id=?').get(card.id) as { vector?: Uint8Array } | undefined
+        if (row?.vector) { cVec = decodeVector(row.vector); this.vectors.set(card.id, cVec) }
+      }
+      const sim = cVec && cVec.length === qVec.length ? cosineSimilarity(qVec, cVec) : 0
+      if (sim > 0.05) vecScores.push({ id: card.id, sim })
+    }
+    vecScores.sort((a, b) => b.sim - a.sim)
+    const vecRanks = new Map<string, number>()
+    vecScores.forEach((item, idx) => vecRanks.set(item.id, idx + 1))
+    const scored = allCards.map(card => {
+      const pinned = pinnedSet.has(card.id)
+      const ftsR = ftsRanks.get(card.id)
+      const vecR = vecRanks.get(card.id)
+      const rrf = (ftsR ? 1 / (60 + ftsR) : 0) + (vecR ? 1 / (60 + vecR) : 0) + (pinned ? 10 : 0)
+      return { card, pinned, rrf, ftsRank: ftsR ?? null, vecRank: vecR ?? null }
+    }).filter(x => x.pinned || x.rrf > 0)
+    scored.sort((a, b) => b.rrf - a.rrf || a.card.id.localeCompare(b.card.id))
+    const hits: any[] = []; let used = 0
+    for (const item of scored.slice(0, k)) {
+      const { card } = item
+      const hit = {
+        ref: { id: card.id, revision: card.revision, contentHash: card.contentHash },
+        title: card.title,
+        domain: card.domain,
+        intent: card.intent,
+        body: card.body,
+        tags: card.tags ?? [],
+        confidence: card.confidence,
+        status: card.status,
+        pinned: item.pinned,
+        score: item.rrf,
+        why: { scope: card.scope, pinned: item.pinned, ftsRank: item.ftsRank, vecRank: item.vecRank, mode: 'hybrid-rrf' },
+      }
+      const cost = this.cost(hit)
+      if (!item.pinned && used + cost > budget && hits.length > 0) break
+      hits.push(hit); used += cost
+    }
+    return { hits, matchedCount: scored.length, budgetUsed: used, mode: 'hybrid-rrf' }
   }
   query(input: any) {
     if (typeof input?.intent !== 'string' || !input.intent.trim()) fail('EMPTY_QUERY')

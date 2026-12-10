@@ -50,7 +50,7 @@ export function validateCard(value: unknown): asserts value is Card {
   if (value.scope === 'project' ? typeof value.projectId !== 'string' || !ID.test(value.projectId) : value.projectId !== undefined) fail('INVALID_CARD')
   if (![value.title, value.intent, value.body].every(string) || typeof value.confidence !== 'number' || value.confidence < 0 || value.confidence > 1 ||
     !oneOf(value.evidenceStrength, ['observed', 'documented', 'inferred'])) fail('INVALID_CARD')
-  if (Array.from(value.body as string).length > 400) fail('CARD_BODY_TOO_LONG')
+  if (Array.from(value.body as string).length > 16000) fail('CARD_BODY_TOO_LONG')
   if (!Array.isArray(value.evidence) || value.evidence.length === 0 || !value.evidence.every(e => object(e) && typeof e.snapshotId === 'string' && ID.test(e.snapshotId) &&
     object(e.locator) && oneOf(e.locator.kind, ['section', 'lines', 'comment', 'text-range']) && string(e.locator.value) && (e.quote === undefined || string(e.quote)))) fail('INVALID_CARD')
   if (!object(value.constraints) || !object(value.relations) || !Object.values(value.relations).every(v => Array.isArray(v) && v.every(r => object(r) && typeof r.id === 'string' && ID.test(r.id) && (r.revision === undefined || Number.isSafeInteger(r.revision) && Number(r.revision) > 0)))) fail('INVALID_CARD')

@@ -1,4 +1,5 @@
 import {comfyRequest,getH3Workflow,listH3Workflows,validateWorkflow,type ComfyMode,type ComfyOptions} from './comfyui-provider.ts'
+import { createDefaultProvidersConfig, type AnalysisMode, type ProvidersConfig, type ProviderBackend, type EmbeddingBackend, type AsrBackend } from './providers/model-router.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join, isAbsolute } from 'node:path'
@@ -72,6 +73,7 @@ export interface AsrSettings {
 
 export interface MediaSettings {
   ocr?: boolean
+  defaultAnalysisMode?: AnalysisMode
   extractor: MediaExtractor
   asr: AsrSettings
 }
@@ -90,6 +92,7 @@ export interface KnowledgeSettings {
 
 export interface StudioSettingsConfig {
   text: TextSettings
+  providers?: ProvidersConfig
   search: SearchSettings
   video: VideoSettings
   media: MediaSettings
@@ -141,6 +144,7 @@ export interface StudioSettingsSnapshot {
   revision: number
   updatedAt: string | null
   text: TextSettings
+  providers: ProvidersConfig
   search: SearchSettingsView
   video: VideoSettingsView
   media: MediaSettingsView
@@ -251,9 +255,10 @@ function hasOwn(value: object, key: string): boolean {
 export function createDefaultSettings(): StudioSettingsConfig {
   return {
     text: { model: DEFAULT_TEXT_MODEL, byKind: {} },
+    providers: createDefaultProvidersConfig(DEFAULT_TEXT_MODEL),
     search: { engine: 'github', api: { endpoint: '', apiKeyEnv: '' } },
     video: { provider: '', baseUrl: '', model: '', apiKeyEnv: '' },
-    media: { ocr:true,extractor: 'yt-dlp', asr: { endpoint: '', apiKeyEnv: '', model: '' } },
+    media: { ocr:true, defaultAnalysisMode: 'auto', extractor: 'yt-dlp', asr: { endpoint: '', apiKeyEnv: '', model: '' } },
     prompts: {},
     skills: [],
     knowledge: { minConfidence: 0.6, defaultScope: 'global', autoConfirm: true },
@@ -425,6 +430,11 @@ function applyMedia(target: StudioSettingsConfig, value: unknown): void {
     else if (key === 'env') target.media.asr.apiKeyEnv = envValue(item, 'media.env')
     else if (key === 'asrEnv') target.media.asr.apiKeyEnv = envValue(item, 'media.asrEnv')
     else if (key === 'asrApiKeyEnv') target.media.asr.apiKeyEnv = envValue(item, 'media.asrApiKeyEnv')
+    else if (key === 'defaultAnalysisMode') {
+      const m = text(item, 'media.defaultAnalysisMode', 32)
+      if (!['auto', 'audio-visual', 'visual-only'].includes(m)) fail('INVALID_SETTINGS', { field: 'media.defaultAnalysisMode' })
+      target.media.defaultAnalysisMode = m as AnalysisMode
+    }
     else if (key === 'model') target.media.asr.model = text(item, 'media.model', 200)
     else if (key === 'asrModel') target.media.asr.model = text(item, 'media.asrModel', 200)
     else if (!READ_ONLY_KEYS.has(key)) fail('INVALID_SETTINGS', { field: `media.${key}` })
@@ -481,6 +491,64 @@ function applyKnowledge(target: StudioSettingsConfig, value: unknown): void {
   }
 }
 
+function applyProviders(target: StudioSettingsConfig, value: unknown): void {
+  if (!isRecord(value)) fail('INVALID_SETTINGS', { field: 'providers' })
+  const current = target.providers ?? createDefaultProvidersConfig(target.text.model)
+  const backends: ProviderBackend[] = ['dsh-llm', 'openai-compatible', 'ollama', 'dsh-dispatch']
+  const embBackends: EmbeddingBackend[] = ['local-hash', 'openai-compatible', 'ollama']
+  const asrBackends: AsrBackend[] = ['openai-compatible', 'local-whisper']
+  for (const role of ['text', 'vision', 'code'] as const) {
+    if (!hasOwn(value, role) || value[role] === undefined) continue
+    const raw = value[role]
+    if (!isRecord(raw)) fail('INVALID_SETTINGS', { field: `providers.${role}` })
+    const slot = { ...current[role] }
+    if (hasOwn(raw, 'backend')) {
+      const b = text(raw.backend, `providers.${role}.backend`, 32) as ProviderBackend
+      if (!backends.includes(b)) fail('INVALID_SETTINGS', { field: `providers.${role}.backend` })
+      slot.backend = b
+    }
+    if (hasOwn(raw, 'model')) slot.model = text(raw.model, `providers.${role}.model`, 200)
+    if (hasOwn(raw, 'baseUrl')) slot.baseUrl = raw.baseUrl ? urlValue(raw.baseUrl, `providers.${role}.baseUrl`, false) : ''
+    if (hasOwn(raw, 'apiKeyEnv')) slot.apiKeyEnv = envValue(raw.apiKeyEnv, `providers.${role}.apiKeyEnv`)
+    current[role] = slot
+  }
+  if (hasOwn(value, 'embedding') && value.embedding !== undefined) {
+    const raw = value.embedding
+    if (!isRecord(raw)) fail('INVALID_SETTINGS', { field: 'providers.embedding' })
+    const emb = { ...current.embedding }
+    if (hasOwn(raw, 'backend')) {
+      const b = text(raw.backend, 'providers.embedding.backend', 32) as EmbeddingBackend
+      if (!embBackends.includes(b)) fail('INVALID_SETTINGS', { field: 'providers.embedding.backend' })
+      emb.backend = b
+    }
+    if (hasOwn(raw, 'model')) emb.model = text(raw.model, 'providers.embedding.model', 200)
+    if (hasOwn(raw, 'baseUrl')) emb.baseUrl = raw.baseUrl ? urlValue(raw.baseUrl, 'providers.embedding.baseUrl', false) : ''
+    if (hasOwn(raw, 'apiKeyEnv')) emb.apiKeyEnv = envValue(raw.apiKeyEnv, 'providers.embedding.apiKeyEnv')
+    if (hasOwn(raw, 'dimensions') && raw.dimensions !== undefined) {
+      const dims = Number(raw.dimensions)
+      if (!Number.isInteger(dims) || dims < 32 || dims > 4096) fail('INVALID_SETTINGS', { field: 'providers.embedding.dimensions' })
+      emb.dimensions = dims
+    }
+    current.embedding = emb
+  }
+  if (hasOwn(value, 'asr') && value.asr !== undefined) {
+    const raw = value.asr
+    if (!isRecord(raw)) fail('INVALID_SETTINGS', { field: 'providers.asr' })
+    const asr = { ...current.asr }
+    if (hasOwn(raw, 'backend')) {
+      const b = text(raw.backend, 'providers.asr.backend', 32) as AsrBackend
+      if (!asrBackends.includes(b)) fail('INVALID_SETTINGS', { field: 'providers.asr.backend' })
+      asr.backend = b
+    }
+    if (hasOwn(raw, 'endpoint')) asr.endpoint = raw.endpoint ? urlValue(raw.endpoint, 'providers.asr.endpoint', false) : ''
+    if (hasOwn(raw, 'model')) asr.model = text(raw.model, 'providers.asr.model', 200)
+    if (hasOwn(raw, 'apiKeyEnv')) asr.apiKeyEnv = envValue(raw.apiKeyEnv, 'providers.asr.apiKeyEnv')
+    if (hasOwn(raw, 'whisperCommand')) asr.whisperCommand = text(raw.whisperCommand, 'providers.asr.whisperCommand', 300)
+    current.asr = asr
+  }
+  target.providers = current
+}
+
 export function normalizeSettings(input: unknown, base: StudioSettingsConfig = createDefaultSettings()): StudioSettingsConfig {
   assertNoSensitive(input)
   if (!isRecord(input)) fail('INVALID_SETTINGS')
@@ -488,6 +556,7 @@ export function normalizeSettings(input: unknown, base: StudioSettingsConfig = c
   for (const [key, value] of Object.entries(input)) {
     if (value === undefined) continue
     if (key === 'text') applyText(next, value)
+    else if (key === 'providers') applyProviders(next, value)
     else if (key === 'search') applySearch(next, value)
     else if (key === 'video') applyVideo(next, value)
     else if (key === 'media') applyMedia(next, value)
@@ -558,6 +627,7 @@ function computeMedia(config: StudioSettingsConfig): MediaSettingsView {
   const configured = Boolean(config.media.asr.endpoint && config.media.asr.model)
   return {
     ocr:config.media.ocr??true,
+    defaultAnalysisMode: config.media.defaultAnalysisMode ?? 'auto',
     extractor: config.media.extractor,
     asr: {
       ...clone(config.media.asr),
@@ -739,6 +809,7 @@ export class StudioSettings {
       revision: this.state.revision,
       updatedAt: this.state.updatedAt,
       text: clone(this.state.config.text),
+      providers: clone(this.state.config.providers ?? createDefaultProvidersConfig(this.state.config.text.model)),
       search: computeSearch(this.state.config),
       video: computeVideo(this.state.config),
       media: computeMedia(this.state.config),

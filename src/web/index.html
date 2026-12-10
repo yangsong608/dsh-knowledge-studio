@@ -1,0 +1,584 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="studio-session" content="__STUDIO_SESSION__">
+  <title>知序 v2 · 产品 / UI / 前端工作台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2318181b'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='18' fill='white'%3E%E7%9F%A5%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/kb-app/v2.css">
+  <script defer src="/kb-app/flowchart.js"></script>
+  <script defer src="/kb-app/v2.js"></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand" id="brand-home" role="button" tabindex="0">
+      <span class="brand-logo" aria-hidden="true">知</span>
+      <strong>知序 v2</strong>
+    </div>
+
+    <!-- 居中三角色流水线 -->
+    <nav class="pipeline-nav" aria-label="三角色流程">
+      <button type="button" class="pipe-step active" data-view="role-pm">
+        <span class="pipe-num" id="badge-pm">1</span><span>产品经理</span>
+      </button>
+      <span class="pipe-arrow">→</span>
+      <button type="button" class="pipe-step" data-view="role-ui">
+        <span class="pipe-num" id="badge-ui">2</span><span>UI 设计</span>
+      </button>
+      <span class="pipe-arrow">→</span>
+      <button type="button" class="pipe-step" data-view="role-fe">
+        <span class="pipe-num" id="badge-fe">3</span><span>前端开发</span>
+      </button>
+    </nav>
+
+    <div class="header-right">
+      <div id="busy" role="status" hidden></div>
+      <span id="status-banner" class="toast" hidden></span>
+      <button type="button" class="util-btn" data-view="library">📚 资产库</button>
+      <button type="button" class="util-btn" data-view="projects">📁 项目</button>
+      <button type="button" class="util-btn" data-view="settings">⚙️ 设置</button>
+      <select id="project-select" class="ws-select" aria-label="当前项目"><option value="">自动建项</option></select>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <!-- ==================== 1. 产品经理 ==================== -->
+    <section class="view-page" data-panel="role-pm">
+      <div id="pm-input-view" class="center-stage">
+        <div class="hero-box">
+          <h1>你想做什么产品？</h1>
+          <p class="hero-sub">先选终端形态，再写一句话即可生成含可视化流程图与页面清单的 PRD，并自动为你建立项目。</p>
+
+          <!-- 明确区分 PC 端 / APP 端 -->
+          <div class="platform-bar">
+            <div class="seg-group lg" role="radiogroup" aria-label="目标终端">
+              <button type="button" class="seg-btn active" data-platform="web">💻 PC 端网页 / 后台</button>
+              <button type="button" class="seg-btn" data-platform="mobile">📱 APP 移动端</button>
+            </div>
+          </div>
+
+          <div class="prompt-box">
+            <textarea id="pm-goal" rows="4" placeholder="例如：做一个给运营同事用的「活动优惠券管理」系统，包含优惠券列表、新建满减券、核销统计与权限说明…"></textarea>
+            <div class="prompt-bar">
+              <div class="prompt-left">
+                <button type="button" class="ghost-btn" data-jump="library">+ 关联灵感</button>
+                <div id="pm-pinned-list" class="chip-list"></div>
+              </div>
+              <div class="prompt-actions">
+                <button type="button" class="btn" id="pm-clarify-btn">先问我几题（标准模式）</button>
+                <button type="button" class="btn primary" id="pm-gen-prd-btn">生成产品方案（精简模式）</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="example-row">
+            <span class="muted">试试示例：</span>
+            <button type="button" class="example-chip" data-platform-hint="web" data-example="做一个面向企业管理员的「团队成员与权限管理」后台，包含成员列表与筛选、邀请新成员弹窗、角色权限说明页和审计日志页。">🏢 PC 权限管理后台</button>
+            <button type="button" class="example-chip" data-platform-hint="mobile" data-example="做一个移动端「轻记账」App，包含首页收支与预算、快速记一笔弹窗、月度消费统计报表页和我的预算设置页。">📱 APP 轻记账</button>
+            <button type="button" class="example-chip" data-platform-hint="web" data-example="做一个「客户工单跟进」工作台，包含工单列表页、右侧工单详情与回复抽屉、客服绩效统计页和自动分派规则页。">📋 PC 客户工单系统</button>
+          </div>
+
+          <!-- 多题多选 + 支持多轮继续追问 -->
+          <div id="pm-clarify-box" class="clarify-box" hidden>
+            <div class="clarify-head">
+              <strong id="pm-clarify-title">第 1 轮澄清（每题均可多选，也可以自己写补充）：</strong>
+              <button type="button" class="btn-link" id="pm-clarify-clear">取消</button>
+            </div>
+            <div id="pm-clarify-questions" class="clarify-list"></div>
+            <div class="clarify-footer">
+              <button type="button" class="btn" id="pm-clarify-more">🤔 继续追问一轮</button>
+              <button type="button" class="btn primary" id="pm-gen-with-clarify">✨ 按以上选择生成产品方案</button>
+            </div>
+          </div>
+
+          <div id="pm-history-bar" class="history-strip" hidden>
+            <span class="muted">继续之前：</span>
+            <div id="pm-history-list" class="chip-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PRD 成品视图 -->
+      <div id="pm-result-view" class="result-stage" hidden>
+        <div class="result-topbar">
+          <div class="result-left">
+            <button type="button" class="btn sm" id="pm-back-input">← 新建方案</button>
+            <strong id="pm-art-title"></strong>
+            <span id="pm-art-meta" class="muted"></span>
+          </div>
+          <div class="result-right">
+            <button type="button" class="btn sm" id="pm-download-btn">⬇️ 导出文档</button>
+            <button type="button" class="btn sm primary" id="pm-handoff-ui">🎨 交给 UI 设计 →</button>
+          </div>
+        </div>
+        <div class="result-body doc-container">
+          <div id="pm-applied-bar" class="applied-assets-bar" hidden></div>
+          <!-- 自动提取的多页面清单与跳转图 -->
+          <div id="pm-pages-card" class="pages-summary-card" hidden>
+            <div class="pages-card-head">
+              <strong>🗺️ 页面清单与跳转关系（将自动带入 UI 多页生成）</strong>
+              <button type="button" class="btn-link" id="pm-add-page-btn">+ 添加页面</button>
+            </div>
+            <div id="pm-sitemap-svg" class="flowchart-box"></div>
+            <div id="pm-pages-list" class="pages-chips"></div>
+          </div>
+          <div id="pm-stage"></div>
+        </div>
+        <form id="pm-revise-form" class="bottom-chat">
+          <input id="pm-revise-input" type="text" placeholder="方案哪里要改？直接说，比如：「增加一个数据分析页」「补充审批退回流程」…">
+          <button type="submit" class="btn primary" id="pm-revise-btn">修改</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- ==================== 2. UI 设计 ==================== -->
+    <section class="view-page" data-panel="role-ui" hidden>
+      <div id="ui-input-view" class="center-stage">
+        <div class="hero-box wide">
+          <h1>选 1~2 套视觉风格，开始设计</h1>
+          <p class="hero-sub">先确定 PC 端还是 APP 端，再挑选 1~2 套风格为主页面出比稿；定稿后可一键并行生成其余全部页面。</p>
+
+          <div class="platform-bar">
+            <div class="seg-group lg" role="radiogroup" aria-label="UI 设计终端">
+              <button type="button" class="seg-btn active" data-platform="web">💻 PC 端设计（6 套风格）</button>
+              <button type="button" class="seg-btn" data-platform="mobile">📱 APP 端设计（6 套风格）</button>
+            </div>
+          </div>
+
+          <div id="ui-linked-banner" class="linked-pill" hidden>
+            <span id="ui-linked-text"></span>
+            <button type="button" class="btn-link" id="ui-clear-prd">改为自由输入</button>
+          </div>
+
+          <div class="prompt-box compact">
+            <textarea id="ui-goal" rows="2" placeholder="描述你想设计的页面（若已承接产品方案可留空或补充视觉要求）…"></textarea>
+          </div>
+
+          <div class="style-section-head">
+            <span class="muted" id="ui-style-counter">已选 2 / 2 套风格做比稿</span>
+            <button type="button" class="btn-link" id="ui-toggle-extract">📷 上传参考截图提取同款风格</button>
+          </div>
+
+          <form id="ui-extract-form" class="inline-extract" hidden>
+            <div class="row-2">
+              <select id="ds-extract-kind"><option value="image">上传参考截图</option><option value="url">粘贴参考网页</option></select>
+              <input id="ds-extract-name" type="text" placeholder="给这套风格起个名字">
+            </div>
+            <input id="ds-extract-file" type="file" accept="image/png,image/jpeg,image/webp">
+            <input id="ds-extract-url" type="url" placeholder="https://…" hidden>
+            <div class="actions">
+              <button type="submit" class="btn sm primary" id="ds-extract-submit">✨ 提取并加入风格库</button>
+              <button type="button" class="btn-link" id="ui-close-extract">取消</button>
+            </div>
+          </form>
+
+          <!-- 6 套高保真 SVG 缩略图风格卡片 -->
+          <div id="ui-style-cards" class="style-grid-3"></div>
+
+          <!-- 本次设计范式 (Skill) + 挂载资产总览 -->
+          <div class="paradigm-mount-box">
+            <div class="paradigm-mount-row">
+              <label for="ui-paradigm-select" style="font-weight:600;font-size:13px;white-space:nowrap;">🧭 本次设计范式 (Skill)：</label>
+              <select id="ui-paradigm-select" style="flex:1;min-width:220px;"><option value="">自动匹配（仅应用常驻规范）</option></select>
+              <button type="button" class="btn-link" id="ui-jump-paradigms">管理范式 →</button>
+            </div>
+            <div id="ui-mounted-assets-bar" class="mounted-summary-bar"></div>
+          </div>
+
+          <!-- 生成前可选搭配创意融合组件 -->
+          <details class="comp-prepick-box">
+            <summary>🧩 预先搭配创意融合组件（选填，打破千篇一律模板味）</summary>
+            <div id="ui-prepick-chips" class="chip-list" style="margin-top:8px;"></div>
+          </details>
+
+          <div class="center-cta">
+            <button type="button" class="btn primary lg" id="ui-gen-btn">🎨 生成主页面视觉比稿</button>
+          </div>
+
+          <div id="ui-history-bar" class="history-strip" hidden>
+            <span class="muted">继续之前：</span>
+            <div id="ui-history-list" class="chip-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- UI 比稿 / 多页面 / 局部组件编辑视图 -->
+      <div id="ui-result-view" class="result-stage" hidden>
+        <div class="result-topbar">
+          <div class="result-left">
+            <button type="button" class="btn sm" id="ui-back-input">← 重选风格</button>
+            <div id="ui-variant-tabs" class="seg-group"></div>
+            <div id="ui-page-tabs" class="seg-group" hidden></div>
+            <button type="button" class="btn sm" id="ui-gen-rest-pages" hidden>⚡ 并行生成其余页面</button>
+          </div>
+          <div class="result-right">
+            <button type="button" class="btn sm" id="ui-pick-section-btn" title="开启后可在画面上直接点选某个模块替换组件或局部AI修改">🎯 点选区域修改</button>
+            <div class="seg-group">
+              <button type="button" class="seg-btn active" data-ui-vp="desktop">💻 电脑</button>
+              <button type="button" class="seg-btn" data-ui-vp="mobile">📱 手机</button>
+            </div>
+            <button type="button" class="btn sm primary" id="ui-finalize-handoff">✅ 选定此稿，交给前端开发 →</button>
+          </div>
+        </div>
+        <div id="ui-rationale-bar" class="rationale-strip"></div>
+        <div id="ui-applied-bar" class="applied-assets-bar" hidden></div>
+        <!-- 选中组件区域后的快捷替换栏 + 活体可视化组件抽屉 -->
+        <div id="ui-section-bar" class="section-edit-bar" hidden>
+          <span id="ui-section-label">🎯 已选中区域：</span>
+          <select id="ui-swap-scope" class="swap-select" style="max-width:140px;">
+            <option value="section">仅换此区块</option>
+            <option value="page-type">换全页同类组件</option>
+          </select>
+          <select id="ui-swap-select" class="swap-select"><option value="">一键替换为融合组件…</option></select>
+          <button type="button" class="btn sm primary" id="ui-swap-apply">应用替换</button>
+          <button type="button" class="btn sm" id="ui-toggle-live-picker">🧩 活体组件抽屉</button>
+          <button type="button" class="btn-link" id="ui-section-clear">取消选中</button>
+        </div>
+        <div id="ui-live-picker" class="live-picker-drawer" hidden>
+          <div class="live-picker-head">
+            <strong>🧩 点击任意活体融合组件立即替换当前区域</strong>
+            <button type="button" class="btn-link" id="ui-live-picker-close">收起</button>
+          </div>
+          <div id="ui-live-picker-grid" class="live-picker-grid"></div>
+        </div>
+        <div id="ui-stage" class="result-body frame-container"></div>
+        <form id="ui-revise-form" class="bottom-chat">
+          <input id="ui-revise-input" type="text" placeholder="微调当前页面视觉，比如：「主色换成深蓝色」「卡片留白大一点」…">
+          <button type="submit" class="btn primary" id="ui-revise-btn">微调</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- ==================== 3. 前端开发 ==================== -->
+    <section class="view-page" data-panel="role-fe" hidden>
+      <div id="fe-input-view" class="center-stage">
+        <div class="hero-box">
+          <h1>把多页设计变成可点击的交互原型</h1>
+          <p class="hero-sub">还原 UI 定稿，自动补齐搜索、筛选、弹窗校验与多页面真实点击跳转，支持导出 HTML 或 React 代码。</p>
+
+          <div id="fe-linked-banner" class="linked-pill" hidden>
+            <span id="fe-linked-text"></span>
+            <button type="button" class="btn-link" id="fe-clear-links">改为独立开发</button>
+          </div>
+
+          <div class="prompt-box compact">
+            <textarea id="fe-notes" rows="3" placeholder="（选填）补充交互细节，如「点击列表行跳转详情页、新建弹出抽屉并校验表单」；若未绑定上游设计稿，直接写需求…"></textarea>
+          </div>
+
+          <div class="center-cta">
+            <button type="button" class="btn primary lg" id="fe-gen-btn">💻 生成可交互 DEMO</button>
+          </div>
+
+          <div id="fe-history-bar" class="history-strip" hidden>
+            <span class="muted">继续之前：</span>
+            <div id="fe-history-list" class="chip-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="fe-result-view" class="result-stage" hidden>
+        <div class="result-topbar">
+          <div class="result-left">
+            <button type="button" class="btn sm" id="fe-back-input">← 新建原型</button>
+            <div class="seg-group">
+              <button type="button" class="seg-btn active" data-fe-tab="preview">实时体验</button>
+              <button type="button" class="seg-btn" data-fe-tab="html">HTML</button>
+              <button type="button" class="seg-btn" data-fe-tab="react">React TSX</button>
+            </div>
+          </div>
+          <div class="result-right">
+            <button type="button" class="btn sm" id="fe-pick-section-btn">🎯 点选区域修改</button>
+            <div class="seg-group" id="fe-vp-tabs">
+              <button type="button" class="seg-btn active" data-fe-vp="desktop">💻 电脑</button>
+              <button type="button" class="seg-btn" data-fe-vp="mobile">📱 手机</button>
+            </div>
+            <button type="button" class="btn sm" id="fe-export-html">⬇️ 导出 HTML</button>
+            <button type="button" class="btn sm primary" id="fe-export-react">⚛️ 导出 React</button>
+          </div>
+        </div>
+        <div id="fe-applied-bar" class="applied-assets-bar" hidden></div>
+        <div id="fe-section-bar" class="section-edit-bar" hidden>
+          <span id="fe-section-label">🎯 已选中区域：</span>
+          <select id="fe-swap-select" class="swap-select"><option value="">一键替换为内置组件样式…</option></select>
+          <button type="button" class="btn sm primary" id="fe-swap-apply">应用替换</button>
+          <button type="button" class="btn-link" id="fe-section-clear">取消选中</button>
+        </div>
+        <div id="fe-stage" class="result-body frame-container"></div>
+        <form id="fe-revise-form" class="bottom-chat">
+          <input id="fe-revise-input" type="text" placeholder="修改交互或样式，比如：「顶部加个按日期筛选」「点击行打开详情抽屉」…">
+          <button type="submit" class="btn primary" id="fe-revise-btn">修改</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- ==================== 公共：项目管理（左列表 + 右详情） ==================== -->
+    <section class="view-page" data-panel="projects" hidden>
+      <div class="projects-layout">
+        <aside class="projects-sidebar">
+          <div class="projects-side-head">
+            <strong>📁 项目列表</strong>
+            <button type="button" class="btn sm primary" id="proj-new-toggle">+ 新建</button>
+          </div>
+          <form id="proj-new-form" class="inline-extract" hidden style="margin:0 12px 10px;">
+            <input id="proj-new-id" type="text" required placeholder="英文代号，如 crm-app">
+            <input id="proj-new-pos" type="text" required placeholder="产品名称/定位">
+            <select id="proj-new-platform"><option value="web">💻 PC 端</option><option value="mobile">📱 APP 端</option></select>
+            <div class="actions"><button type="submit" class="btn sm primary">创建</button><button type="button" class="btn-link" id="proj-new-cancel">取消</button></div>
+          </form>
+          <div id="projects-list" class="proj-list"></div>
+        </aside>
+
+        <div id="project-detail-pane" class="project-detail-pane">
+          <div class="empty-state">在左侧选择一个项目，即可查看该项目的需求 PRD、页面清单与跳转图、UI 设计稿和前端产物。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 公共：统一多维资产库（清单 · 分类 · 标签 · 活体示例） ==================== -->
+    <section class="view-page" data-panel="library" hidden>
+      <div class="narrow-page wide-assets">
+        <div class="page-head">
+          <div>
+            <h1>📚 资产库 <span id="assets-total-pill" class="chip" style="margin-left:6px;"></span></h1>
+            <p class="muted">统一模型管理主流 UI 主题、组件变种、组合式组件、前沿视觉效果（含专有名词）与专业设计规范，全部带图文/活体示例。</p>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn sm" id="lib-back-pm">← 返回创作</button>
+            <button type="button" class="btn sm" id="toggle-assets-admin">🛠️ 资产管理</button>
+            <button type="button" class="btn sm" id="toggle-paradigm-add">🧭 导入范式/Skill</button>
+            <button type="button" class="btn sm" id="toggle-gh-discover">🔍 搜 GitHub 规范</button>
+            <button type="button" class="btn sm" id="toggle-comp-add">+ 新增组件</button>
+            <button type="button" class="btn sm primary" id="toggle-add-material">+ 采集素材</button>
+          </div>
+        </div>
+
+        <!-- 统一采集与 AI 自动多维分流抽屉 -->
+        <div id="add-material-drawer" class="card-box" hidden>
+          <div class="seg-group" style="margin-bottom:12px;">
+            <button type="button" class="seg-btn active" data-add-tab="video">🎬 视频/抖音口令</button>
+            <button type="button" class="seg-btn" data-add-tab="image">🖼️ 参考截图</button>
+            <button type="button" class="seg-btn" data-add-tab="web">🔗 网页/GitHub</button>
+            <button type="button" class="seg-btn" data-add-tab="note">📝 文字笔记</button>
+          </div>
+          <form id="video-v2-form" class="form-stack" data-add-panel="video">
+            <div id="android-device-hint" class="muted" style="font-size:12px;"></div>
+            <div class="row-2">
+              <input id="vid-url" type="text" placeholder="直接粘贴抖音完整分享口令或 B站/视频链接">
+              <select id="vid-mode"><option value="auto">智能识别（推荐）</option><option value="visual-only">只看视频画面（无声/录屏）</option><option value="audio-visual">听声音 + 看画面</option></select>
+            </div>
+            <div class="row-2">
+              <input id="vid-local" type="text" placeholder="或本地 MP4 路径（选填）">
+              <select id="vid-domain"><option value="ui">界面与视觉</option><option value="product">产品与交互</option><option value="tech">技术方案</option></select>
+            </div>
+            <textarea id="vid-transcript" rows="2" placeholder="已有字幕或文字稿可直接贴这里（选填）"></textarea>
+            <div class="actions">
+              <button type="button" class="btn sm primary" id="vid-classify-btn">🤖 AI 拆解分流（推荐）</button>
+              <button type="submit" class="btn sm" id="vid-submit">直接存为视频笔记</button>
+              <span id="vid-result-meta" class="muted"></span>
+            </div>
+          </form>
+          <form id="img-classify-form" class="form-stack" data-add-panel="image" hidden>
+            <div class="row-2">
+              <input id="img-classify-file" type="file" accept="image/png,image/jpeg,image/webp" multiple required>
+              <input id="img-classify-name" type="text" placeholder="截图备注（支持同时上传 1~4 张，如：多邻国打卡路径）">
+            </div>
+            <div class="actions"><button type="submit" class="btn sm primary" id="img-classify-btn">🤖 AI 5 维拆解（主题/组件/特效/规范）</button></div>
+          </form>
+          <form id="web-ingest-form" class="form-stack" data-add-panel="web" hidden>
+            <input id="web-url-input" type="url" required placeholder="https://… 粘贴设计文章或 GitHub 仓库链接">
+            <div class="actions"><button type="submit" class="btn sm primary" id="web-classify-btn">🤖 AI 拆解分流</button></div>
+          </form>
+          <form id="text-ingest-form" class="form-stack" data-add-panel="note" hidden>
+            <textarea id="text-note-input" rows="3" required placeholder="粘贴设计规范、交互动效提示词或竞品摘录…"></textarea>
+            <div class="actions"><button type="submit" class="btn sm primary" id="text-classify-btn">🤖 AI 拆解分流</button></div>
+          </form>
+
+          <!-- AI 多维分流草稿确认盒 -->
+          <div id="asset-drafts-box" class="drafts-confirm-box" hidden>
+            <div class="actions" style="justify-content:space-between;margin-bottom:8px;">
+              <strong id="asset-drafts-summary">AI 已拆解为以下多维资产草稿，请勾选确认入库：</strong>
+              <button type="button" class="btn-link" id="asset-drafts-cancel">关闭</button>
+            </div>
+            <div id="asset-drafts-list" class="form-stack"></div>
+            <div class="actions" style="margin-top:10px;">
+              <button type="button" class="btn sm primary" id="asset-drafts-commit">✅ 确认入库所选资产</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 资产管理抽屉：备份 / 恢复 / 导出 / 导入 / 清空自定义 -->
+        <div id="assets-admin-drawer" class="card-box form-stack" hidden>
+          <div class="actions" style="justify-content:space-between;">
+            <strong>🛠️ 资产库生命周期管理（备份 / 恢复 / 导出 / 导入 / 清空自定义）</strong>
+            <button type="button" class="btn-link" id="assets-admin-close">收起</button>
+          </div>
+          <div class="actions" style="flex-wrap:wrap;gap:8px;">
+            <button type="button" class="btn sm primary" id="admin-backup-btn">💾 立即备份快照</button>
+            <button type="button" class="btn sm" id="admin-export-btn">⬇️ 导出资产包 JSON</button>
+            <label class="btn sm" style="cursor:pointer;display:inline-flex;align-items:center;gap:4px;">
+              ⬆️ 导入资产包 (合并)
+              <input id="admin-import-file" type="file" accept="application/json,.json" hidden>
+            </label>
+            <button type="button" class="btn sm danger-btn" id="admin-clear-btn">🧹 清空自定义资产</button>
+          </div>
+          <p class="muted" style="font-size:12px;margin:0;">说明：清空自定义资产或恢复/导入前均会自动创建安全快照，内置种子资产永不被误删。</p>
+          <div id="admin-backups-list" class="form-stack"></div>
+        </div>
+
+        <!-- 导入设计范式 / Skill 抽屉 -->
+        <div id="paradigm-add-drawer" class="card-box form-stack" hidden>
+          <div class="actions" style="justify-content:space-between;">
+            <strong>🧭 导入设计范式 / Skill（最高优先级 L0 注入创作流）</strong>
+            <button type="button" class="btn-link" id="paradigm-add-close">收起</button>
+          </div>
+          <div class="actions" style="flex-wrap:wrap;gap:8px;">
+            <button type="button" class="btn sm primary" id="paradigm-scan-btn">🔎 扫描本机 SKILL.md（只读）</button>
+            <label class="btn sm" style="cursor:pointer;display:inline-flex;align-items:center;gap:4px;">
+              📄 上传 .md 文件
+              <input id="paradigm-md-file" type="file" accept=".md,.txt,text/markdown,text/plain" hidden>
+            </label>
+            <span class="muted" style="font-size:12px;">支持 ~/.gemini、~/.claude、工作区 skills/ 等目录的只读扫描</span>
+          </div>
+          <div id="paradigm-scan-list" class="form-stack"></div>
+          <form id="paradigm-manual-form" class="form-stack" style="border-top:1px solid var(--border);padding-top:10px;">
+            <div class="row-2">
+              <input id="paradigm-name" type="text" required placeholder="范式名称，如：Editorial Craft 杂志工艺">
+              <input id="paradigm-enterm" type="text" placeholder="英文专有名词（选填，如：Editorial Craft）">
+            </div>
+            <input id="paradigm-summary" type="text" placeholder="一句话说明适用场景与视觉纪律（选填）">
+            <textarea id="paradigm-body" rows="4" required placeholder="粘贴 Skill / 设计范式 Markdown 正文（配色、排版、动效、反模式约束等）…"></textarea>
+            <div class="actions"><button type="submit" class="btn sm primary">💾 保存为设计范式</button></div>
+          </form>
+        </div>
+
+        <!-- 搜索 GitHub 设计规范抽屉 -->
+        <div id="gh-discover-box" class="card-box form-stack" hidden>
+          <div class="actions" style="justify-content:space-between;">
+            <strong>🔍 搜索 GitHub 前沿 UI/UX 与视觉设计规范仓库</strong>
+            <button type="button" class="btn-link" id="gh-discover-close">收起</button>
+          </div>
+          <div class="search-row" style="margin:0;">
+            <input id="gh-query-input" type="search" value="ui ux visual design principles guidelines" placeholder="输入关键词搜索 GitHub 设计规范仓库…">
+            <button type="button" class="btn sm primary" id="gh-search-btn">搜索 GitHub</button>
+          </div>
+          <div id="gh-results-list" class="form-stack"></div>
+        </div>
+
+        <!-- 手动新增组件表单 -->
+        <form id="comp-add-form" class="card-box form-stack" hidden>
+          <strong>+ 新增自定义融合组件（支持自适应 --ds-* 令牌，保存后可直接活体预览并在画布替换）</strong>
+          <div class="row-2">
+            <input id="comp-label" type="text" required placeholder="组件名称，如：霓虹玻璃定价卡片">
+            <select id="comp-type-select"></select>
+          </div>
+          <textarea id="comp-instruction" rows="2" required placeholder="描述组件结构与交互动效规范…"></textarea>
+          <div class="actions"><button type="submit" class="btn sm primary">保存到组件库</button><button type="button" class="btn-link" id="comp-add-cancel">取消</button></div>
+        </form>
+
+        <!-- 统一资产维度导航 + 搜索 + 浅色/暗黑试色 -->
+        <div class="assets-toolbar">
+          <div id="asset-kind-tabs" class="seg-group" role="tablist">
+            <button type="button" class="seg-btn active" data-asset-kind="all">全部</button>
+            <button type="button" class="seg-btn" data-asset-kind="theme">🎨 UI 主题</button>
+            <button type="button" class="seg-btn" data-asset-kind="component-variant">🧩 组件变种</button>
+            <button type="button" class="seg-btn" data-asset-kind="composite-component">🧱 组合组件</button>
+            <button type="button" class="seg-btn" data-asset-kind="visual-effect">✨ 视觉效果</button>
+            <button type="button" class="seg-btn" data-asset-kind="guideline">💡 设计规范与灵感</button>
+            <button type="button" class="seg-btn" data-asset-kind="paradigm">🧭 设计范式 / Skill</button>
+          </div>
+          <div class="actions">
+            <input id="asset-search-input" type="search" placeholder="搜中文名 / 专有名词 (如 Liquid Glass / Bento / Border Beam) / 标签…" style="min-width:260px;">
+            <div class="seg-group">
+              <button type="button" class="seg-btn active" data-comp-theme="light">☀️ 浅色</button>
+              <button type="button" class="seg-btn" data-comp-theme="dark">🌙 暗黑</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 二级分类 + 热门标签云 -->
+        <div class="assets-filters-bar">
+          <div id="asset-cat-filters" class="chip-list"></div>
+          <div id="asset-tag-filters" class="chip-list"></div>
+        </div>
+
+        <!-- 统一资产清单网格 -->
+        <div id="unified-assets-grid" class="comp-live-grid"></div>
+
+        <!-- 已沉淀的视频/文章深度笔记（折叠区） -->
+        <details class="card-box" style="margin-top:18px;">
+          <summary style="cursor:pointer;font-weight:600;">🗂️ 原始视频/文章深度笔记库（可固定用于创作）</summary>
+          <div class="search-row" style="margin-top:12px;">
+            <input id="kb-search-input" type="search" placeholder="搜索已入库的视频/文章深度笔记…">
+            <button type="button" class="btn sm primary" id="kb-search-btn">搜索</button>
+          </div>
+          <div id="kb-list" class="card-grid"></div>
+        </details>
+      </div>
+    </section>
+
+    <!-- 统一资产详情与代码示例弹窗 -->
+    <div id="asset-detail-modal" class="asset-modal-backdrop" hidden>
+      <div class="asset-modal">
+        <div class="actions" style="justify-content:space-between;margin-bottom:10px;">
+          <div>
+            <strong id="adm-title" style="font-size:16px;"></strong>
+            <span id="adm-en-term" class="asset-en-pill" style="margin-left:8px;"></span>
+          </div>
+          <button type="button" class="btn sm" id="adm-close">关闭 ✕</button>
+        </div>
+        <div id="adm-preview" class="adm-preview-box"></div>
+        <p id="adm-summary" style="margin:10px 0 6px;font-size:13px;"></p>
+        <div id="adm-tags" class="chip-list" style="margin-bottom:10px;"></div>
+        <div id="adm-principles" class="adm-section"></div>
+        <div id="adm-prompt" class="adm-section"></div>
+        <details id="adm-code-wrap" class="adm-section" hidden>
+          <summary style="cursor:pointer;font-weight:600;font-size:12.5px;">💻 查看完整 HTML / CSS / JS 示例源码</summary>
+          <pre id="adm-code" class="adm-code-pre"></pre>
+        </details>
+      </div>
+    </div>
+
+    <!-- ==================== 公共：设置 ==================== -->
+    <section class="view-page" data-panel="settings" hidden>
+      <div class="narrow-page">
+        <div class="page-head">
+          <div><h1>⚙️ AI 设置</h1><p class="muted">通常开箱即用，可点击下方按钮检测连接状态。</p></div>
+          <span id="settings-rev-pill" class="muted"></span>
+        </div>
+
+        <div class="card-box actions">
+          <button type="button" class="btn sm primary" data-probe-slot="text">测试文字生成</button>
+          <button type="button" class="btn sm" data-probe-slot="vision">测试看图/视频</button>
+          <button type="button" class="btn sm" data-probe-slot="code">测试画原型</button>
+          <span id="probe-summary" class="muted"></span>
+        </div>
+
+        <form id="v2-settings-form" style="margin-top:14px;">
+          <details class="card-box">
+            <summary style="cursor:pointer;font-weight:600;">🔧 高级模型配置（默认无需修改）</summary>
+            <div class="row-2" style="margin-top:14px;">
+              <label>文字模型来源<select id="slot-text-backend"><option value="dsh-llm">默认内置 AI</option><option value="openai-compatible">云端 API</option><option value="ollama">Ollama</option><option value="dsh-dispatch">dsh-dispatch</option></select></label>
+              <label>文字模型名<input id="slot-text-model" type="text"></label>
+              <label>文字接口地址<input id="slot-text-url" type="url"></label>
+              <label>文字密钥环境变量<input id="slot-text-env" type="text"></label>
+              <label>视觉模型来源<select id="slot-vision-backend"><option value="dsh-llm">默认内置 AI</option><option value="openai-compatible">云端视觉 API</option><option value="ollama">Ollama 视觉</option></select></label>
+              <label>视觉模型名<input id="slot-vision-model" type="text"></label>
+              <label>视觉接口地址<input id="slot-vision-url" type="url"></label>
+              <label>视觉密钥环境变量<input id="slot-vision-env" type="text"></label>
+              <label>UI/前端模型来源<select id="slot-code-backend"><option value="dsh-llm">默认内置 AI</option><option value="openai-compatible">云端 API</option><option value="ollama">Ollama</option><option value="dsh-dispatch">dsh-dispatch</option></select></label>
+              <label>UI/前端模型名<input id="slot-code-model" type="text"></label>
+              <label>UI/前端接口地址<input id="slot-code-url" type="url"></label>
+              <label>UI/前端密钥环境变量<input id="slot-code-env" type="text"></label>
+              <label>视频默认识别<select id="slot-video-mode"><option value="auto">智能识别</option><option value="visual-only">只看画面</option><option value="audio-visual">音画联合</option></select></label>
+              <label>检索引擎<select id="slot-emb-backend"><option value="local-hash">内置免配置</option><option value="openai-compatible">云端向量</option><option value="ollama">Ollama 向量</option></select></label>
+            </div>
+            <input id="slot-emb-model" type="hidden"><input id="slot-emb-url" type="hidden"><input id="slot-emb-env" type="hidden"><input id="slot-asr-url" type="hidden"><input id="slot-asr-model" type="hidden">
+            <div class="actions" style="margin-top:14px;"><button type="submit" class="btn sm primary">保存配置</button></div>
+          </details>
+        </form>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

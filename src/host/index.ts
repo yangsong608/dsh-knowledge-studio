@@ -38,7 +38,9 @@ export function apply(ctx: HostContext, rawConfig?: unknown): () => void {
   try {
     if (config?.localRoots !== undefined && (!Array.isArray(config.localRoots) || config.localRoots.some(value => typeof value !== 'string' || !isAbsolute(value)))) fail('INVALID_LOCAL_ROOTS')
     const meter = ctx.get?.('tokenMeter',false) as {estimateMessage?(message: any):number} | undefined
-    const app = new Application(dataRoot, { autoRebuild: config?.autoRebuild, timezone: config?.timezone, ...(meter?.estimateMessage ? {tokenCost:(text:string)=>meter.estimateMessage!({role:'tool',content:[{type:'text',text}]}),budgetMethod:'host_token_meter_heuristic'}:{}), kbRoot: config?.kbRoot, projectRoot: config?.projectRoot, localRoots: config?.localRoots ?? [dataRoot] })
+    const getDshLlm = () => ctx.get?.('llm', false) as any
+    const getDshDefaultModel = () => ctx.get?.('agentDefaultModel', false) as any
+    const app = new Application(dataRoot, { autoRebuild: config?.autoRebuild, timezone: config?.timezone, getDshLlm, getDshDefaultModel, ...(meter?.estimateMessage ? {tokenCost:(text:string)=>meter.estimateMessage!({role:'tool',content:[{type:'text',text}]}),budgetMethod:'host_token_meter_heuristic'}:{}), kbRoot: config?.kbRoot, projectRoot: config?.projectRoot, localRoots: config?.localRoots ?? [dataRoot] })
     own(() => app.close())
     const projectFor = (exec?: any) => {
       if (exec?.agent?.session && workingDirectory?.get) {

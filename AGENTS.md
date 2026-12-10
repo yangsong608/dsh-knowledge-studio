@@ -31,3 +31,5 @@
 - 工作台自身的信息架构与统一界面以 `docs/15-工作台任务与统一界面.md` 为准：按用户任务区分输入、记录、阅读、预览与编辑；主要操作常驻，技术细节按需展开；分类切换保留草稿；所有方案按精确版本预览并标明历史。工作台样式不能回写用户项目的业务设计 tokens。
 
 - 主题、组件结构和配色分别建模，见 `docs/16-主题与组件组合.md`。进度圆环/横轴/跑动图标、卡片图文/票券等按实际 DOM 与交互验证；不能用三种颜色统计三套结构。PC/APP 分平台，来源启发的组合不得冒充外部官方主题。设计和修订绑定精确组合、源码与知识版本；改变组合撤销旧适用性。链接/截图提取先保留来源、观察与未知，真实读图有执行证据，经用户复核后才能选用；工程验证明确标为 engineering-example。
+
+- **v2 架构约定（2026-12-09 起生效）**：详见 `docs/17-v2架构与重构设计.md`。当前聚焦 UI / 产品（Markdown PRD）/ 交互 DEMO 三大方向，前端隐藏短剧入口但保留底层数据兼容。模型调用通过 `src/host/providers/model-router.ts` 独立拆分 `text / vision / code / embedding / asr`（优先 DSH `ctx.llm` / OpenAI API / Ollama，保留 `dsh-dispatch`），`visual-only` 缺少视觉模型时必须显式报 `VISION_MODEL_REQUIRED`。知识卡正文上限为 16,000 字符，检索采用 FTS5 + 向量 RRF 混合检索与 `pinnedRefIds` 双轨注入。设计系统库采用真实参考驱动（`src/host/design-systems.ts`），前端统一在 `src/web/` 独立维护并随 `pnpm build` 同步至 `lib/web/`。
